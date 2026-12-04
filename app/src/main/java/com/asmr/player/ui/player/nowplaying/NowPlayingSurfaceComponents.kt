@@ -155,6 +155,7 @@ internal fun NowPlayingLyricsSurface(
     onSeekTo: (Long) -> Unit,
     onTimelinePlay: ((Long) -> Unit)? = null,
     onAddLyrics: (() -> Unit)? = null,
+    onExitLyrics: (() -> Unit)? = null,
     transparentTimelineControls: Boolean = false,
     interactionEnabled: Boolean = true,
     stableFocusAnchor: Boolean = false,
@@ -190,6 +191,18 @@ internal fun NowPlayingLyricsSurface(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (onExitLyrics != null) {
+                            Modifier.clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                enabled = effectiveInteractionEnabled,
+                                onClick = onExitLyrics
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -226,6 +239,7 @@ internal fun NowPlayingLyricsSurface(
                 lyrics = lyrics,
                 currentPosition = playbackPositionMs,
                 onSeekTo = onSeekTo,
+                onExitLyrics = onExitLyrics,
                 onTimelinePlay = onTimelinePlay,
                 transparentTimelineControls = transparentTimelineControls,
                 showPlaybackTimeline = true,

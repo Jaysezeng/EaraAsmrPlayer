@@ -926,6 +926,7 @@ fun MainContainer(
     }
     var favoritesRequestedTab by remember { mutableStateOf<Int?>(null) }
     var favoritesRequestedTabSignal by remember { mutableLongStateOf(0L) }
+    var favoritesDrawerGestureLocked by remember { mutableStateOf(false) }
     val storedMiniPlayerDisplayMode by settingsDataStore.miniPlayerDisplayMode.collectAsStateWithLifecycle(
         initialValue = MiniPlayerDisplayMode.CoverOnly.name
     )
@@ -1661,11 +1662,15 @@ fun MainContainer(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !useTabletRail &&
-            currentPrimaryRoute != null &&
-            !nowPlayingVisible &&
-            !isAlbumDetailRoute &&
-            !albumDetailExitInProgress,
+        gesturesEnabled = drawerState.isOpen || (
+            !useTabletRail &&
+                currentPrimaryRoute != null &&
+                !nowPlayingVisible &&
+                !isAlbumDetailRoute &&
+                !albumDetailExitInProgress &&
+                !primaryPagerScrollLocked &&
+                !(currentPrimaryRoute == "playlist_system/favorites" && favoritesDrawerGestureLocked)
+            ),
         drawerContent = {
             if (!useTabletRail) {
                 AppNavigationDrawerSheet(
@@ -2120,7 +2125,10 @@ fun MainContainer(
                                         },
                                     beyondViewportPageCount = primaryPagePreloadState.beyondBoundsPageCount,
                                     flingBehavior = primaryPagerFlingBehavior,
-                                    userScrollEnabled = useTabletRail && !primaryPagerScrollLocked && !hasOverlayRoute,
+                                    userScrollEnabled = useTabletRail &&
+                                        !primaryPagerScrollLocked &&
+                                        !(currentPrimaryRoute == "playlist_system/favorites" && favoritesDrawerGestureLocked) &&
+                                        !hasOverlayRoute,
                                     key = { primaryPagerRoutes[it] }
                                 ) { page ->
                                     val route = primaryPagerRoutes[page]
@@ -2356,6 +2364,7 @@ fun MainContainer(
                                                 requestedTabSignal = favoritesRequestedTabSignal,
                                                 onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
                                                 onOpenAlbumByRj = { rj -> navigator.openAlbumDetailByRjStacked(rj) },
+                                                onDrawerGestureLockChanged = { locked -> favoritesDrawerGestureLocked = locked },
                                                 playback = playerViewModel.playlistPlayback,
                                                 onResumeAll = { items, startItem, positionMs ->
                                                     playerViewModel.resumePlaylistItems(items, startItem, positionMs)

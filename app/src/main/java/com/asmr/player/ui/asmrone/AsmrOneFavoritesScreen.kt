@@ -62,6 +62,7 @@ import com.asmr.player.ui.theme.AsmrTheme
 @Composable
 fun AsmrOneFavoritesEmbeddedPanel(
     tab: AsmrOneFavoritesTab,
+    isPageActive: Boolean = true,
     onOpenLogin: () -> Unit,
     onOpenAlbumByRj: (String) -> Unit,
     viewModel: AsmrOneFavoritesViewModel = hiltViewModel()
@@ -70,8 +71,20 @@ fun AsmrOneFavoritesEmbeddedPanel(
     val colorScheme = AsmrTheme.colorScheme
     val bottomPadding = LocalBottomOverlayPadding.current
 
-    androidx.compose.runtime.LaunchedEffect(tab, uiState.isLoggedIn) {
-        viewModel.selectTab(tab)
+    androidx.compose.runtime.LaunchedEffect(tab, isPageActive, uiState.isLoggedIn) {
+        if (!isPageActive || !uiState.isLoggedIn) return@LaunchedEffect
+        when (tab) {
+            AsmrOneFavoritesTab.Reviews -> {
+                if (uiState.reviewWorks.isEmpty() && !uiState.isLoadingReviews) {
+                    viewModel.loadReviews(reset = true)
+                }
+            }
+            AsmrOneFavoritesTab.Playlists -> {
+                if (uiState.playlists.isEmpty() && !uiState.isLoadingPlaylists) {
+                    viewModel.loadPlaylists()
+                }
+            }
+        }
     }
 
     if (!uiState.isLoggedIn) {
@@ -133,7 +146,15 @@ fun AsmrOneFavoritesEmbeddedPanel(
                 Text("账号管理", style = MaterialTheme.typography.labelSmall)
             }
             IconButton(
-                onClick = { viewModel.refreshCurrentTab() },
+                onClick = {
+                    when (tab) {
+                        AsmrOneFavoritesTab.Reviews -> viewModel.loadReviews(reset = true)
+                        AsmrOneFavoritesTab.Playlists -> {
+                            val active = uiState.activePlaylist
+                            if (active != null) viewModel.openPlaylist(active) else viewModel.loadPlaylists()
+                        }
+                    }
+                },
                 modifier = Modifier.size(34.dp)
             ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新", modifier = Modifier.size(18.dp))

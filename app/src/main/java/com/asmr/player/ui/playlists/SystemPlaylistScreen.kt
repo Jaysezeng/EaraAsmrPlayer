@@ -1,10 +1,13 @@
 package com.asmr.player.ui.playlists
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -12,11 +15,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +37,7 @@ import com.asmr.player.ui.common.LocalMainHeaderPadding
 import com.asmr.player.ui.common.collectAsStateWhileActive
 import com.asmr.player.ui.theme.AsmrTheme
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 object FavoritesPageTabs {
     const val LOCAL = 0
@@ -42,6 +45,7 @@ object FavoritesPageTabs {
     const val ASMR_ONE_PLAYLISTS = 2
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SystemPlaylistScreen(
     windowSizeClass: WindowSizeClass,
@@ -55,6 +59,7 @@ fun SystemPlaylistScreen(
     requestedTabSignal: Long = 0L,
     onOpenAsmrOneLogin: () -> Unit = {},
     onOpenAlbumByRj: (String) -> Unit = {},
+    onDrawerGestureLockChanged: (Boolean) -> Unit = {},
     viewModel: PlaylistsViewModel = hiltViewModel(),
     playlistDetailViewModel: PlaylistDetailViewModel = hiltViewModel(),
     asmrOneFavoritesViewModel: AsmrOneFavoritesViewModel = hiltViewModel()
@@ -63,15 +68,32 @@ fun SystemPlaylistScreen(
     val targetName = PlaylistRepository.PLAYLIST_FAVORITES
     val playlist = playlists.firstOrNull { it.name == targetName }
     val colorScheme = AsmrTheme.colorScheme
+    val scope = rememberCoroutineScope()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(FavoritesPageTabs.LOCAL) }
+    val tabs = listOf("本地收藏", "asmr.one 收藏", "asmr.one 歌单")
+    val pagerState = rememberPagerState(
+        initialPage = FavoritesPageTabs.LOCAL,
+        pageCount = { tabs.size }
+    )
+
     LaunchedEffect(requestedTabSignal) {
         if (requestedTabSignal > 0L && requestedTab != null) {
-            selectedTab = requestedTab.coerceIn(0, 2)
+            val target = requestedTab.coerceIn(0, tabs.lastIndex)
+            if (pagerState.currentPage != target) {
+                pagerState.scrollToPage(target)
+            }
         }
     }
 
-    val tabs = listOf("本地收藏", "asmr.one 收藏", "asmr.one 歌单")
+    // 在第 2/3 个 Tab 或正在左右滑动切换 Tab 时锁定外层侧边栏手势，
+    // 确保左右滑动优先切换「本地收藏 / asmr.one 收藏 / asmr.one 歌单」，只有已在最左侧且静止时右滑才呼出侧边栏。
+    val shouldLockDrawerGesture = isActive && (pagerState.currentPage > 0 || pagerState.isScrollInProgress)
+    LaunchedEffect(shouldLockDrawerGesture) {
+        onDrawerGestureLockChanged(shouldLockDrawerGesture)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDrawerGestureLockChanged(false) }
+    }
 
     Column(
         modifier = Modifier
@@ -79,16 +101,20 @@ fun SystemPlaylistScreen(
             .padding(top = LocalMainHeaderPadding.current)
     ) {
         TabRow(
-            selectedTabIndex = selectedTab,
+            selectedTabIndex = pagerState.currentPage,
             containerColor = Color.Transparent,
             contentColor = colorScheme.primaryStrong,
             modifier = Modifier.fillMaxWidth()
         ) {
             tabs.forEachIndexed { index, title ->
-                val isSelected = selectedTab == index
+                val isSelected = pagerState.currentPage == index
                 Tab(
                     selected = isSelected,
-                    onClick = { selectedTab = index },
+                    onClick = {
+                        if (pagerState.currentPage != index) {
+                            scope.launch { pagerState.animateScrollToPage(index) }
+                        }
+                    },
                     text = {
                         Text(
                             text = title,
@@ -102,9 +128,15 @@ fun SystemPlaylistScreen(
             }
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) { page ->
             CompositionLocalProvider(LocalMainHeaderPadding provides 0.dp) {
-                when (selectedTab) {
+                when (page) {
                     FavoritesPageTabs.LOCAL -> {
                         if (playlist == null) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -113,7 +145,7 @@ fun SystemPlaylistScreen(
                         } else {
                             PlaylistDetailScreen(
                                 windowSizeClass = windowSizeClass,
-                                isActive = isActive && selectedTab == FavoritesPageTabs.LOCAL,
+                                isActive = isActive && pagerState.currentPage == FavoritesPageTabs.LOCAL,
                                 isDataActive = isDataActive,
                                 playlistId = playlist.id,
                                 title = playlist.name,
@@ -128,6 +160,7 @@ fun SystemPlaylistScreen(
                     FavoritesPageTabs.ASMR_ONE_REVIEWS -> {
                         AsmrOneFavoritesEmbeddedPanel(
                             tab = AsmrOneFavoritesTab.Reviews,
+                            isPageActive = isActive && pagerState.currentPage == FavoritesPageTabs.ASMR_ONE_REVIEWS,
                             onOpenLogin = onOpenAsmrOneLogin,
                             onOpenAlbumByRj = onOpenAlbumByRj,
                             viewModel = asmrOneFavoritesViewModel
@@ -136,6 +169,7 @@ fun SystemPlaylistScreen(
                     else -> {
                         AsmrOneFavoritesEmbeddedPanel(
                             tab = AsmrOneFavoritesTab.Playlists,
+                            isPageActive = isActive && pagerState.currentPage == FavoritesPageTabs.ASMR_ONE_PLAYLISTS,
                             onOpenLogin = onOpenAsmrOneLogin,
                             onOpenAlbumByRj = onOpenAlbumByRj,
                             viewModel = asmrOneFavoritesViewModel

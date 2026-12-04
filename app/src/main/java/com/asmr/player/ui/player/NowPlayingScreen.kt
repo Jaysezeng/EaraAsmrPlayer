@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -2481,27 +2482,145 @@ internal fun NowPlayingScreen(
             }
             }
             } else {
-                PlaybackProgressContent(viewModel, isVideo) { progress ->
-                    NowPlayingLyricsSurface(
-                        isLandscape = isLandscape,
-                        playbackPositionMs = progress.positionMs,
-                        lyrics = lyricsState.lyrics,
-                        lyricColors = lyricsPageColors,
-                        spectrumColor = playerPageAccentColor,
-                        lyricsPageSettings = lyricsPageSettings,
-                        onSeekTo = { viewModel.seekTo(it) },
-                        onTimelinePlay = { targetMs ->
-                            viewModel.seekTo(targetMs)
-                            viewModel.play()
-                        },
-                        onAddLyrics = openManualLyricsAction,
-                        transparentTimelineControls = true,
-                        contentKey = lyricsState.contentKey,
-                        contentVisible = !lyricsState.isLoading,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(routeTransition.nowPlayingMotionModifier(currentMotionLayout, NowPlayingMotionSlot.COVER))
-                    )
+                val exitLyricsToPlayer = {
+                    surfaceMode = NowPlayingSurfaceMode.PLAYER
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(routeTransition.nowPlayingMotionModifier(currentMotionLayout, NowPlayingMotionSlot.COVER))
+                ) {
+                    PlaybackProgressContent(viewModel, isVideo) { progress ->
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            NowPlayingLyricsSurface(
+                                isLandscape = isLandscape,
+                                playbackPositionMs = progress.positionMs,
+                                lyrics = lyricsState.lyrics,
+                                lyricColors = lyricsPageColors,
+                                spectrumColor = playerPageAccentColor,
+                                lyricsPageSettings = lyricsPageSettings,
+                                onSeekTo = { viewModel.seekTo(it) },
+                                onTimelinePlay = { targetMs ->
+                                    viewModel.seekTo(targetMs)
+                                    viewModel.play()
+                                },
+                                onAddLyrics = openManualLyricsAction,
+                                onExitLyrics = exitLyricsToPlayer,
+                                transparentTimelineControls = true,
+                                contentKey = lyricsState.contentKey,
+                                contentVisible = !lyricsState.isLoading,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            )
+
+                            // 歌词页底部紧凑控制栏：进度条 + 返回封面 + 上一曲/播放暂停/下一曲 + 播放队列
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = if (isLandscape) 24.dp else 18.dp,
+                                        end = if (isLandscape) 24.dp else 18.dp,
+                                        top = 6.dp,
+                                        bottom = if (isLandscape) landscapeLayoutMetrics.bottomPadding else 16.dp
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                PlayerProgress(
+                                    positionMs = progress.positionMs,
+                                    durationMs = progressDurationMs,
+                                    sliceUiState = sliceUiState,
+                                    onSeekTo = { viewModel.seekTo(it) },
+                                    onScrubbingChanged = { viewModel.setUserScrubbing(it) },
+                                    onSelectSlice = { viewModel.selectSlice(it) },
+                                    onLongPressSlice = {
+                                        viewModel.selectSlice(it)
+                                        showSliceSheet = true
+                                    },
+                                    onUpdateSliceRange = { sliceId, startMs, endMs ->
+                                        viewModel.updateSliceRange(sliceId, startMs, endMs, progressDurationMs)
+                                    },
+                                    activeColor = playerAccentColor,
+                                    inactiveColor = playerAccentColor.copy(alpha = 0.2f),
+                                    compactLayout = true
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Surface(
+                                        onClick = exitLyricsToPlayer,
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = playerPageAccentColor.copy(alpha = 0.16f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Album,
+                                                contentDescription = "返回封面",
+                                                tint = playerPageAccentColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "封面",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = playerPageAccentColor,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        IconButton(onClick = { viewModel.previous() }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SkipPrevious,
+                                                contentDescription = appString(R.string.ui_previous_track),
+                                                tint = playerAccentColor,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (playback.playWhenReady) viewModel.pause() else viewModel.play()
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (playback.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (playback.playWhenReady) appString(R.string.ui_pause) else appString(R.string.ui_play),
+                                                tint = playerAccentColor,
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { viewModel.next() }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SkipNext,
+                                                contentDescription = appString(R.string.ui_next_track),
+                                                tint = playerAccentColor,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(onClick = onShowQueue) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                            contentDescription = appString(R.string.ui_play_queue),
+                                            tint = playerAccentColor,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
                 }

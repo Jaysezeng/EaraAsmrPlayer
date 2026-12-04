@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,7 @@ import com.asmr.player.ui.theme.AsmrPlayerTheme
 import com.asmr.player.ui.theme.AsmrTheme
 import com.asmr.player.ui.theme.LocalAsmrColorScheme
 import com.asmr.player.ui.theme.ThemeMode
+import com.asmr.player.util.SubtitleEntry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -100,6 +102,68 @@ class PlayerSupportingTextTest {
             assertTextColor("00:05", case.expectedTextColor)
             assertTextColor("00:20", case.expectedTextColor)
         }
+    }
+
+    @Test
+    fun lyricsSurface_clickOnLyricLineExitsLyricsInsteadOfSeeking() {
+        var exitCount = 0
+        var seekCount = 0
+        compose.setContent {
+            PlayerTextTheme(surfaceCases.first()) {
+                val colors = rememberLyricReadableColors(accentColor = AsmrTheme.colorScheme.primary)
+                Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
+                    NowPlayingLyricsSurface(
+                        isLandscape = false,
+                        playbackPositionMs = 0L,
+                        lyrics = listOf(
+                            SubtitleEntry(startMs = 0L, endMs = 5_000L, text = "第一句测试歌词"),
+                            SubtitleEntry(startMs = 5_000L, endMs = 10_000L, text = "第二句测试歌词"),
+                        ),
+                        lyricColors = colors,
+                        spectrumColor = Color.Magenta,
+                        lyricsPageSettings = LyricsPageSettings(),
+                        onSeekTo = { seekCount++ },
+                        onExitLyrics = { exitCount++ },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("第一句测试歌词").performClick()
+        assertEquals("点击歌词应退出歌词页返回封面", 1, exitCount)
+        assertEquals("单点歌词退出时不应触发直接跳转", 0, seekCount)
+    }
+
+    @Test
+    fun emptyLyricsSurface_clickBackgroundExitsWhileAddButtonAddsLyrics() {
+        var exitCount = 0
+        var addCount = 0
+        compose.setContent {
+            PlayerTextTheme(surfaceCases.first()) {
+                val colors = rememberLyricReadableColors(accentColor = AsmrTheme.colorScheme.primary)
+                Box(modifier = Modifier.fillMaxWidth().height(320.dp)) {
+                    NowPlayingLyricsSurface(
+                        isLandscape = false,
+                        playbackPositionMs = 0L,
+                        lyrics = emptyList(),
+                        lyricColors = colors,
+                        spectrumColor = Color.Magenta,
+                        lyricsPageSettings = LyricsPageSettings(),
+                        onSeekTo = {},
+                        onAddLyrics = { addCount++ },
+                        onExitLyrics = { exitCount++ },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("添加歌词").performClick()
+        assertEquals("点击添加歌词按钮应触发添加回调", 1, addCount)
+        assertEquals("点击添加歌词按钮不应退出歌词页", 0, exitCount)
+
+        compose.onNodeWithText("暂无歌词", useUnmergedTree = true).performClick()
+        assertEquals("点击无歌词区域应退出歌词页", 1, exitCount)
+        assertEquals("点击无歌词区域不应误触添加歌词按钮", 1, addCount)
     }
 
     private fun assertTextColor(text: String, expected: Color) {
