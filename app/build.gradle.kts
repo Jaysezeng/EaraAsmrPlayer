@@ -87,11 +87,11 @@ android {
             ?: "https://github.com/eValDoll/EaraAsmrPlayer/releases/download/subtitle-model-parakeet-ja-int8/sherpa-onnx-runtime-1.13.2-android-arm64-v8a.zip"
 
     defaultConfig {
-        applicationId = "com.asmr.player"
+        applicationId = "com.asmr.player.custom"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10206
-        versionName = "1.2.5.1"
+        versionCode = 10209
+        versionName = "1.2.5.1-custom.3"
         buildConfigField("String", "UPDATE_REPO_OWNER", "\"eValDoll\"")
         buildConfigField("String", "UPDATE_REPO_NAME", "\"EaraAsmrPlayer\"")
         buildConfigField("String", "LISTEN_TOGETHER_BASE_URL", "\"$listenTogetherBaseUrl\"")

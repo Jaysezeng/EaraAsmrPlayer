@@ -90,6 +90,10 @@ import com.asmr.player.ui.player.rememberCoverMotionState
 import com.asmr.player.ui.downloads.DownloadsScreen
 import com.asmr.player.ui.downloads.DownloadsViewModel
 import com.asmr.player.ui.downloads.DownloadItemState
+import com.asmr.player.ui.asmrone.AsmrOneFavoritesScreen
+import com.asmr.player.ui.asmrone.AsmrOneFavoritesViewModel
+import com.asmr.player.ui.asmrone.AsmrOneLoginScreen
+import com.asmr.player.ui.asmrone.AsmrOneLoginViewModel
 import com.asmr.player.ui.dlsite.DlsiteLoginScreen
 import com.asmr.player.ui.dlsite.DlsiteLoginViewModel
 import com.asmr.player.ui.hotlistening.HotListeningScreen
@@ -153,7 +157,10 @@ import com.asmr.player.ui.common.rememberProgressiveHeaderBlur
 import com.asmr.player.ui.common.EaraMainTopBarHeight
 import com.asmr.player.ui.common.EaraTopBarIconButton
 import com.asmr.player.ui.common.resolveMainPageBackgroundColor
+import com.asmr.player.data.remote.auth.DlsiteAuthStore
 import com.asmr.player.ui.nav.AlbumCoverHintStore
+import com.asmr.player.ui.nav.AppDrawerMenuButtonTag
+import com.asmr.player.ui.nav.AppNavigationDrawerSheet
 import com.asmr.player.ui.nav.AppNavigator
 import com.asmr.player.ui.nav.BottomChrome
 import com.asmr.player.ui.nav.BottomChromeNavItem
@@ -161,7 +168,14 @@ import com.asmr.player.ui.nav.Routes
 import com.asmr.player.ui.nav.bottomChromeNavItems
 import com.asmr.player.ui.nav.bottomChromeOverlayHeight
 import com.asmr.player.ui.nav.isPrimaryRoute
+import com.asmr.player.ui.nav.phoneBottomNavItems
 import com.asmr.player.ui.nav.resolvePrimaryRoute
+import com.asmr.player.ui.playlists.FavoritesPageTabs
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.platform.testTag
 import com.asmr.player.ui.common.LocalBottomOverlayPadding
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
@@ -894,6 +908,24 @@ fun MainContainer(
         }
     }
     val bottomNavItems = remember { bottomChromeNavItems() }
+    val phoneBottomItems = remember { phoneBottomNavItems() }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val asmrOneLoginViewModelForDrawer: AsmrOneLoginViewModel = hiltViewModel(activityViewModelStoreOwner)
+    val asmrOneAuthForDrawer by asmrOneLoginViewModelForDrawer.uiState.collectAsStateWithLifecycle()
+    val drawerContext = LocalContext.current
+    val dlsiteAuthStoreForDrawer = remember(drawerContext) { DlsiteAuthStore(drawerContext) }
+    var dlsiteLoggedInForDrawer by remember(dlsiteAuthStoreForDrawer) {
+        mutableStateOf(dlsiteAuthStoreForDrawer.isLoggedIn())
+    }
+    DisposableEffect(dlsiteAuthStoreForDrawer) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            dlsiteLoggedInForDrawer = dlsiteAuthStoreForDrawer.isLoggedIn()
+        }
+        dlsiteAuthStoreForDrawer.registerListener(listener)
+        onDispose { dlsiteAuthStoreForDrawer.unregisterListener(listener) }
+    }
+    var favoritesRequestedTab by remember { mutableStateOf<Int?>(null) }
+    var favoritesRequestedTabSignal by remember { mutableLongStateOf(0L) }
     val storedMiniPlayerDisplayMode by settingsDataStore.miniPlayerDisplayMode.collectAsStateWithLifecycle(
         initialValue = MiniPlayerDisplayMode.CoverOnly.name
     )
@@ -1211,6 +1243,12 @@ fun MainContainer(
             pendingPrimaryNavigationRoute = null
             navController.navigatePrimaryRoute(route)
         }
+    }
+
+    fun openFavoritesOnTab(tab: Int) {
+        favoritesRequestedTab = tab
+        favoritesRequestedTabSignal += 1L
+        openPrimaryRoute("playlist_system/favorites")
     }
 
     fun triggerPrimaryRouteScrollToTop(route: String) {
@@ -1607,6 +1645,59 @@ fun MainContainer(
         }
     }
 
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
+    val drawerDownloadTasks by downloadsViewModel.tasks.collectAsStateWithLifecycle()
+    val drawerActiveSubtitleCount by downloadsViewModel.activeSubtitleTaskCount.collectAsStateWithLifecycle()
+    val drawerActiveTaskCount = remember(drawerDownloadTasks, drawerActiveSubtitleCount) {
+        drawerDownloadTasks.sumOf { task ->
+            task.items.count {
+                it.state == DownloadItemState.RUNNING || it.state == DownloadItemState.ENQUEUED
+            }
+        } + drawerActiveSubtitleCount
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !useTabletRail &&
+            currentPrimaryRoute != null &&
+            !nowPlayingVisible &&
+            !isAlbumDetailRoute &&
+            !albumDetailExitInProgress,
+        drawerContent = {
+            if (!useTabletRail) {
+                AppNavigationDrawerSheet(
+                    activeRoute = if (currentPrimaryRoute != null) visualPrimaryRoute else currentRoute.orEmpty(),
+                    asmrOneLoggedIn = asmrOneAuthForDrawer.isLoggedIn,
+                    asmrOneUsername = asmrOneAuthForDrawer.username,
+                    dlsiteLoggedIn = dlsiteLoggedInForDrawer,
+                    activeTaskCount = drawerActiveTaskCount,
+                    onNavigatePrimary = { targetRoute ->
+                        scope.launch { drawerState.close() }
+                        openPrimaryRoute(targetRoute)
+                    },
+                    onOpenDownloads = {
+                        scope.launch { drawerState.close() }
+                        navController.navigateSingleTop("downloads")
+                    },
+                    onOpenAsmrOneLogin = {
+                        scope.launch { drawerState.close() }
+                        navController.navigateSingleTop("asmr_one_login")
+                    },
+                    onOpenAsmrOneFavorites = {
+                        scope.launch { drawerState.close() }
+                        openFavoritesOnTab(FavoritesPageTabs.ASMR_ONE_REVIEWS)
+                    },
+                    onOpenDlsiteLogin = {
+                        scope.launch { drawerState.close() }
+                        navController.navigateSingleTop("dlsite_login")
+                    }
+                )
+            }
+        }
+    ) {
     Box(Modifier.fillMaxSize()) {
         val miniPlayerHasContent = hasCurrentMediaItem
         val miniPlayerVisible = miniPlayerHasContent && !nowPlayingVisible
@@ -1653,8 +1744,11 @@ fun MainContainer(
             .only(WindowInsetsSides.Bottom)
             .asPaddingValues()
             .calculateBottomPadding()
-        val bottomChromeBottomPadding = 24.dp + navigationBarBottomPadding
-        val bottomOverlayPadding = bottomChromeOverlayHeight(useLargeBottomChrome) + navigationBarBottomPadding
+        val bottomChromeBottomPadding = 12.dp + navigationBarBottomPadding
+        val bottomOverlayPadding = bottomChromeOverlayHeight(
+            largeLayout = useLargeBottomChrome,
+            miniPlayerVisible = miniPlayerHasContent
+        ) + navigationBarBottomPadding
         // 播放页覆盖期间仍保留迷你播放栏占位，避免底层空态在转场中重新居中。
         val tabletBottomPadding = (if (miniPlayerHasContent) 96.dp else 16.dp) + navigationBarBottomPadding
         var secondaryPageTopPadding by remember { mutableStateOf(0.dp) }
@@ -1712,6 +1806,8 @@ fun MainContainer(
                                     resolvedTitleRoute == "downloads" -> appString(R.string.ui_tasks)
                                     resolvedTitleRoute == "listening_calendar" -> appString(R.string.ui_asmr_dashboard)
                                     resolvedTitleRoute == "dlsite_login" -> appString(R.string.ui_dlsite_login)
+                                    resolvedTitleRoute == "asmr_one_login" -> "asmr.one 登录"
+                                    resolvedTitleRoute == "asmr_one_favorites" -> "asmr.one 收藏"
                                     resolvedTitleRoute?.startsWith("playlist_picker") == true -> appString(R.string.ui_add_to_my_lists)
                                     resolvedTitleRoute?.startsWith("album_detail") == true -> appString(R.string.ui_album_details)
                                     else -> appName
@@ -1759,10 +1855,12 @@ fun MainContainer(
                             navigationIcon = {
                                 Box {
                                     if (!useTabletRail && (showPrimaryBrand || albumDetailTransitionActive)) {
-                                        EaraBrand(
-                                            appName = stringResource(R.string.app_name),
-                                            tint = colorScheme.primaryStrong
-                                        )
+                                        EaraTopBarIconButton(
+                                            onClick = { scope.launch { drawerState.open() } },
+                                            modifier = Modifier.testTag(AppDrawerMenuButtonTag)
+                                        ) {
+                                            Icon(Icons.Rounded.Menu, contentDescription = "打开菜单")
+                                        }
                                     }
                                     if (showBackButton &&
                                         !albumDetailTransitionActive &&
@@ -2022,7 +2120,7 @@ fun MainContainer(
                                         },
                                     beyondViewportPageCount = primaryPagePreloadState.beyondBoundsPageCount,
                                     flingBehavior = primaryPagerFlingBehavior,
-                                    userScrollEnabled = !primaryPagerScrollLocked && !hasOverlayRoute,
+                                    userScrollEnabled = useTabletRail && !primaryPagerScrollLocked && !hasOverlayRoute,
                                     key = { primaryPagerRoutes[it] }
                                 ) { page ->
                                     val route = primaryPagerRoutes[page]
@@ -2243,6 +2341,8 @@ fun MainContainer(
                                             val playlistsViewModel: PlaylistsViewModel = hiltViewModel(activityViewModelStoreOwner)
                                             val playlistDetailViewModel: com.asmr.player.ui.playlists.PlaylistDetailViewModel =
                                                 hiltViewModel(activityViewModelStoreOwner)
+                                            val asmrOneFavoritesViewModel: AsmrOneFavoritesViewModel =
+                                                hiltViewModel(activityViewModelStoreOwner)
                                             PrimaryPagePreloadEffect(primaryPagePreloadState, route, primaryRouteWarming) {
                                                 playlistsViewModel.awaitInitialContent()
                                                 playlistDetailViewModel.awaitInitialContent()
@@ -2252,6 +2352,10 @@ fun MainContainer(
                                                 isActive = primaryRouteActive,
                                                 isDataActive = primaryRouteDataActive,
                                                 scrollToTopSignal = favoritesScrollToTopSignal,
+                                                requestedTab = favoritesRequestedTab,
+                                                requestedTabSignal = favoritesRequestedTabSignal,
+                                                onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
+                                                onOpenAlbumByRj = { rj -> navigator.openAlbumDetailByRjStacked(rj) },
                                                 playback = playerViewModel.playlistPlayback,
                                                 onResumeAll = { items, startItem, positionMs ->
                                                     playerViewModel.resumePlaylistItems(items, startItem, positionMs)
@@ -2268,6 +2372,7 @@ fun MainContainer(
                                                 },
                                                 viewModel = playlistsViewModel,
                                                 playlistDetailViewModel = playlistDetailViewModel,
+                                                asmrOneFavoritesViewModel = asmrOneFavoritesViewModel,
                                             )
                                         }
 
@@ -2358,6 +2463,8 @@ fun MainContainer(
                                                 onDetailPageChanged = { visible ->
                                                     settingsDetailPageVisible = visible
                                                 },
+                                                onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
+                                                onOpenAsmrOneFavorites = { openFavoritesOnTab(FavoritesPageTabs.ASMR_ONE_REVIEWS) },
                                             )
                                         }
 
@@ -2372,6 +2479,8 @@ fun MainContainer(
                                                 isActive = primaryRouteActive,
                                                 isDataActive = primaryRouteDataActive,
                                                 onOpenDlsiteLogin = { navController.navigateSingleTop("dlsite_login") },
+                                                onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
+                                                onOpenAsmrOneFavorites = { openFavoritesOnTab(FavoritesPageTabs.ASMR_ONE_REVIEWS) },
                                                 onOpenAlbum = { session ->
                                                     AlbumCoverHintStore.record(
                                                         albumId = session.albumId.takeIf { it > 0L },
@@ -2660,6 +2769,7 @@ fun MainContainer(
                                 albumBatchPlaylistPickerRequest = BatchPlaylistPickerRequest(listOf(item))
                             },
                             onOpenDlsiteLogin = { navController.navigateSingleTop("dlsite_login") },
+                            onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
                             onOpenAlbumByRj = { targetRj, work ->
                                 AlbumCoverHintStore.record(
                                     albumId = null,
@@ -2750,6 +2860,7 @@ fun MainContainer(
                                 albumBatchPlaylistPickerRequest = BatchPlaylistPickerRequest(listOf(item))
                             },
                             onOpenDlsiteLogin = { navController.navigateSingleTop("dlsite_login") },
+                            onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
                             onOpenAlbumByRj = { targetRj, work ->
                                 AlbumCoverHintStore.record(
                                     albumId = null,
@@ -2822,6 +2933,7 @@ fun MainContainer(
                                 albumBatchPlaylistPickerRequest = BatchPlaylistPickerRequest(listOf(item))
                             },
                             onOpenDlsiteLogin = { navController.navigateSingleTop("dlsite_login") },
+                            onOpenAsmrOneLogin = { navController.navigateSingleTop("asmr_one_login") },
                             onOpenAlbumByRj = { targetRj, work ->
                                 AlbumCoverHintStore.record(
                                     albumId = null,
@@ -2974,6 +3086,27 @@ fun MainContainer(
                         )
                     }
                 }
+                composable("asmr_one_login") {
+                    val asmrOneLoginViewModel: AsmrOneLoginViewModel = hiltViewModel(activityViewModelStoreOwner)
+                    SecondaryPageBackground(topPadding = secondaryPageTopPadding) {
+                        AsmrOneLoginScreen(
+                            windowSizeClass = windowSizeClass,
+                            onDone = { navController.popBackStack() },
+                            onOpenFavorites = { openFavoritesOnTab(FavoritesPageTabs.ASMR_ONE_REVIEWS) },
+                            viewModel = asmrOneLoginViewModel
+                        )
+                    }
+                }
+                composable("asmr_one_favorites") {
+                    val asmrOneFavoritesViewModel: AsmrOneFavoritesViewModel = hiltViewModel(activityViewModelStoreOwner)
+                    SecondaryPageBackground(topPadding = secondaryPageTopPadding) {
+                        AsmrOneFavoritesScreen(
+                            onOpenLogin = { navController.navigateSingleTop("asmr_one_login") },
+                            onOpenAlbumByRj = { rj -> navigator.openAlbumDetailByRjStacked(rj) },
+                            viewModel = asmrOneFavoritesViewModel
+                        )
+                    }
+                }
                 composable("listening_calendar") {
                     Box(modifier = Modifier.fillMaxSize())
                 }
@@ -3100,7 +3233,7 @@ fun MainContainer(
                         miniPlayerDisplayMode = miniPlayerDisplayMode,
                         miniPlayerPlayFeedbackSignal = miniPlayerPlayFeedbackSignal,
                         largeLayout = useLargeBottomChrome,
-                        navItems = bottomNavItems,
+                        navItems = phoneBottomItems,
                         onMiniPlayerDisplayModeChange = { nextMode ->
                             miniPlayerDisplayMode = nextMode
                             scope.launch { settingsDataStore.setMiniPlayerDisplayMode(nextMode.name) }
@@ -3412,6 +3545,7 @@ fun MainContainer(
     }
 }
 
+}
 }
 
 }
