@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.asmr.player.data.local.db.dao.AlbumListeningRow
 import com.asmr.player.data.local.db.entities.DailyStatEntity
 import com.asmr.player.data.local.db.entities.ListeningSessionEntity
+import com.asmr.player.data.remote.auth.AsmrOneAuthSnapshot
+import com.asmr.player.data.remote.auth.AsmrOneAuthStore
 import com.asmr.player.data.remote.auth.DlsiteAuthStore
 import com.asmr.player.data.repository.ListeningRecordRepository
 import com.asmr.player.data.repository.StatisticsRepository
@@ -91,8 +93,11 @@ data class ListeningSummaryComparison(
 class ListeningCalendarViewModel @Inject constructor(
     private val statisticsRepository: StatisticsRepository,
     private val listeningRecordRepository: ListeningRecordRepository,
+    private val asmrOneAuthStore: AsmrOneAuthStore,
     @ApplicationContext context: Context
 ) : ViewModel() {
+
+    val asmrOneAuthState: StateFlow<AsmrOneAuthSnapshot> = asmrOneAuthStore.authState
 
     private val authStore = DlsiteAuthStore(context)
     private val authPreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->

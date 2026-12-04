@@ -185,6 +185,8 @@ fun SettingsScreen(
     scrollToTopSignal: Long = 0L,
     onHorizontalControlInteractionChanged: (Boolean) -> Unit = {},
     onDetailPageChanged: (Boolean) -> Unit = {},
+    onOpenAsmrOneLogin: () -> Unit = {},
+    onOpenAsmrOneFavorites: () -> Unit = {},
 ) {
     val tabletLayout = LocalTabletLayout.current
     val twoPane = tabletLayout.twoPane
@@ -1260,6 +1262,8 @@ fun SettingsScreen(
                             onAdvancedProxyApplied = viewModel::setAdvancedProxy,
                             onUseSystemDns = viewModel::useSystemDns,
                             onCustomDnsServerApplied = viewModel::setCustomDnsServer,
+                            onOpenAsmrOneLogin = onOpenAsmrOneLogin,
+                            onOpenAsmrOneFavorites = onOpenAsmrOneFavorites,
                         )
                     }
                 }

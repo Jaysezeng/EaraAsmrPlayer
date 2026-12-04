@@ -8,6 +8,7 @@ import android.util.Log
 import com.asmr.player.data.remote.auth.DlsiteAuthStore
 import com.asmr.player.data.remote.auth.buildDlsiteCookieHeader
 import com.asmr.player.data.remote.NetworkHeaders
+import com.asmr.player.data.remote.awaitResponse
 import com.asmr.player.data.remote.dlsite.DlsiteProductInfoClient
 import com.asmr.player.domain.model.Album
 import com.asmr.player.domain.model.Track
@@ -17,9 +18,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.Connection
 import org.jsoup.nodes.Document
@@ -27,6 +29,7 @@ import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import kotlin.math.absoluteValue
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,7 +40,9 @@ internal fun storeSegment(): String = String.format("%s%s", "ma", "niax")
 internal const val DLSITE_DOMAIN = "https://www.dlsite.com/"
 
 internal fun hasDlsiteWorkMetadata(doc: Document): Boolean =
-    doc.selectFirst("#work_name") != null && doc.selectFirst("#work_outline") != null
+    (doc.selectFirst("#work_name") != null && doc.selectFirst("#work_outline") != null) ||
+        parseDlsiteNuxtProduct(doc) != null ||
+        (doc.selectFirst("#work_name") != null && doc.selectFirst(".c-productInfoPc, .c-productInfo__item") != null)
 
 private val DLSITE_WORK_URL_NUMBER_REGEX = Regex(
     """(?:^|/)product_id/((?:RJ|BJ|VJ)\d+)(?:\.html)?(?:/|$)""",
@@ -249,26 +254,49 @@ data class DlsiteSearchResult(
 )
 
 internal fun parseCvNames(doc: Document): List<String> {
-    val outline = doc.selectFirst("#work_outline") ?: return emptyList()
-    return outline.select("tr")
-        .filter { row ->
-            val th = row.selectFirst("th")?.text()?.trim().orEmpty()
-            th.contains("声优") ||
-                th.contains("声優") ||
-                th.contains("聲優") ||
-                th.contains("CV", ignoreCase = true) ||
-                th.contains("Voice Actor", ignoreCase = true)
+    val outline = doc.selectFirst("#work_outline")
+    if (outline != null) {
+        val legacyCvs = outline.select("tr")
+            .filter { row ->
+                val th = row.selectFirst("th")?.text()?.trim().orEmpty()
+                isVoiceActorLabel(th)
+            }
+            .flatMap { row ->
+                val anchors = row.select("td a")
+                    .map { it.text().trim() }
+                    .filter { it.isNotBlank() }
+                if (anchors.isNotEmpty()) {
+                    anchors
+                } else {
+                    row.selectFirst("td")
+                        ?.text()
+                        .orEmpty()
+                        .split("/", "／", ",", "，", "、")
+                        .map { it.trim() }
+                }
+            }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (legacyCvs.isNotEmpty()) return legacyCvs
+    }
+
+    val nuxtCvs = parseDlsiteNuxtProduct(doc)?.voiceActors.orEmpty()
+    if (nuxtCvs.isNotEmpty()) return nuxtCvs
+
+    return doc.select(".c-productInfo__item")
+        .filter { item ->
+            val key = item.selectFirst(".c-productInfo__key")?.text()?.trim().orEmpty()
+            isVoiceActorLabel(key)
         }
-        .flatMap { row ->
-            val anchors = row.select("td a")
+        .flatMap { item ->
+            val valueContainer = item.selectFirst(".c-productInfo__value") ?: return@flatMap emptyList()
+            val anchors = valueContainer.select("a")
                 .map { it.text().trim() }
                 .filter { it.isNotBlank() }
             if (anchors.isNotEmpty()) {
                 anchors
             } else {
-                row.selectFirst("td")
-                    ?.text()
-                    .orEmpty()
+                valueContainer.text()
                     .split("/", "／", ",", "，", "、")
                     .map { it.trim() }
             }
@@ -277,16 +305,76 @@ internal fun parseCvNames(doc: Document): List<String> {
         .distinct()
 }
 
+private fun isVoiceActorLabel(label: String): Boolean =
+    label.contains("声优") ||
+        label.contains("声優") ||
+        label.contains("聲優") ||
+        label.contains("CV", ignoreCase = true) ||
+        label.contains("Voice Actor", ignoreCase = true)
+
+internal fun parsePlaytimeSeconds(raw: String): Double {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return 0.0
+    val parts = trimmed.split(':').mapNotNull { it.trim().toIntOrNull() }
+    return when (parts.size) {
+        2 -> (parts[0] * 60 + parts[1]).toDouble()
+        3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]).toDouble()
+        else -> 0.0
+    }.coerceAtLeast(0.0)
+}
+
+internal fun extractFallbackWorkIdsForTrials(workId: String, doc: Document): List<String> {
+    val normalizedCurrent = DlsiteWorkNo.normalizeWorkNo(workId)
+    val candidates = linkedSetOf<String>()
+    fun addCandidate(raw: String?) {
+        val normalized = DlsiteWorkNo.normalizeWorkNo(raw.orEmpty())
+        if (normalized.isNotBlank() && normalized != normalizedCurrent) {
+            candidates.add(normalized)
+        }
+    }
+
+    val nuxt = parseDlsiteNuxtProduct(doc, expectedWorkId = normalizedCurrent)
+    if (nuxt != null) {
+        addCandidate(nuxt.productId)
+        addCandidate(nuxt.originalWorkNo)
+        addCandidate(nuxt.parentWorkNo)
+        addCandidate(nuxt.japaneseEditionWorkNo)
+    }
+
+    val jpLink = doc.select("a.work_edition_linklist_item").firstOrNull { item ->
+        val text = item.text()
+        text.contains("日本語") || text.contains("日语") || text.contains("日語") || text.contains("Japanese", ignoreCase = true)
+    }
+    addCandidate(DlsiteWorkNo.extractWorkNo(jpLink?.attr("href").orEmpty()))
+
+    return candidates.toList()
+}
+
 @Singleton
 class DLSiteScraper @Inject constructor(
     @ApplicationContext context: Context,
-    private val productInfoClient: DlsiteProductInfoClient
+    private val productInfoClient: DlsiteProductInfoClient,
+    private val okHttpClient: OkHttpClient
 ) {
+    internal constructor(
+        context: Context,
+        productInfoClient: DlsiteProductInfoClient
+    ) : this(context, productInfoClient, OkHttpClient())
+
     private val workBaseUrl = "$DLSITE_DOMAIN${storeSegment()}/work/=/product_id/"
     private val announceBaseUrl = "$DLSITE_DOMAIN${storeSegment()}/announce/=/product_id/"
     
     private val authStore = DlsiteAuthStore(context)
     private val gson = Gson()
+    private val scraperClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
     private val verifiedTranslationParents = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 64
     }
@@ -299,8 +387,24 @@ class DLSiteScraper @Inject constructor(
         return runCatching { URI(baseUrl).resolve(trimmed).toString() }.getOrDefault(trimmed)
     }
 
-    private fun connect(url: String, locale: String? = null): Connection =
-        buildDlsitePageConnection(url, authStore.getDlsiteCookie(), locale)
+    private suspend fun fetchDlsiteDocument(url: String, locale: String? = null): Document {
+        val requestedLocale = locale?.trim().takeIf { !it.isNullOrBlank() }
+            ?: com.asmr.player.i18n.AppLanguage.metadataLocale()
+        val finalRequestUrl = appendLocaleQuery(url, requestedLocale)
+        val request = Request.Builder()
+            .url(finalRequestUrl)
+            .get()
+            .header("User-Agent", NetworkHeaders.USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", acceptLanguageForLocale(requestedLocale))
+            .header("Cookie", buildDlsiteCookieHeader(authStore.getDlsiteCookie(), requestedLocale))
+            .header(NetworkHeaders.HEADER_SILENT_IO_ERROR, NetworkHeaders.SILENT_IO_ERROR_ON)
+            .build()
+        return scraperClient.newCall(request).awaitResponse().use { response ->
+            val html = response.body?.string().orEmpty()
+            Jsoup.parse(html, response.request.url.toString())
+        }
+    }
 
     private fun parseRecommendHtml(doc: Document): List<DlsiteRecommendedWork> {
         return DlsiteRecommendHtmlParser.parse(doc)
@@ -314,7 +418,7 @@ class DLSiteScraper @Inject constructor(
             "$announceBaseUrl$clean.html"
         )
         for (url in candidates) {
-            val doc = runCatching { runInterruptible { connect(url, locale = locale).get() } }.getOrNull() ?: continue
+            val doc = runCatching { fetchDlsiteDocument(url, locale = locale) }.getOrNull() ?: continue
             if (!hasDlsiteWorkMetadata(doc)) continue
             if (matchesDlsiteWorkDocument(clean, doc)) return doc
             val parentCandidate = dlsiteTranslationParentWorkNo(clean, doc) ?: continue
@@ -336,7 +440,7 @@ class DLSiteScraper @Inject constructor(
             if (clean.isBlank()) return@withContext DlsiteRecommendations()
 
             // 1. 获取主页面以查找异步加载推荐的 data-href
-            val mainDoc = runCatching { runInterruptible { connect("$workBaseUrl$clean.html", locale = locale).get() } }.getOrNull()
+            val mainDoc = runCatching { fetchDlsiteDocument("$workBaseUrl$clean.html", locale = locale) }.getOrNull()
 
             // 2. 提取各推荐板块的 URL
             val circleWorksUrl = mainDoc?.selectFirst("div[data-type=maker_works], div.recommend_list[data-href*='maker_works']")?.attr("data-href")
@@ -352,7 +456,7 @@ class DLSiteScraper @Inject constructor(
                     "$DLSITE_DOMAIN${storeSegment()}/load/recommend/v2/=/type/viewsales2/reject/RG68316/product_id/$id.html"
                 )
                 for (u in candidates) {
-                    val parsed = runCatching { runInterruptible { connect(u, locale = locale).get() } }.getOrNull()?.let { parseRecommendHtml(it) }
+                    val parsed = runCatching { fetchDlsiteDocument(u, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     if (!parsed.isNullOrEmpty()) return parsed
                 }
                 return emptyList()
@@ -362,17 +466,17 @@ class DLSiteScraper @Inject constructor(
             coroutineScope {
                 val circleDeferred = async {
                     circleWorksUrl?.let { url ->
-                        runCatching { runInterruptible { connect(url, locale = locale).get() } }.getOrNull()?.let { parseRecommendHtml(it) }
+                        runCatching { fetchDlsiteDocument(url, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     } ?: emptyList()
                 }
                 val sameVoiceDeferred = async {
                     sameVoiceWorksUrl?.let { url ->
-                        runCatching { runInterruptible { connect(url, locale = locale).get() } }.getOrNull()?.let { parseRecommendHtml(it) }
+                        runCatching { fetchDlsiteDocument(url, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     } ?: emptyList()
                 }
                 val alsoBoughtDeferred = async {
                     if (!alsoBoughtUrlFromDoc.isNullOrBlank()) {
-                        runCatching { runInterruptible { connect(alsoBoughtUrlFromDoc, locale = locale).get() } }.getOrNull()?.let { parseRecommendHtml(it) } ?: emptyList()
+                        runCatching { fetchDlsiteDocument(alsoBoughtUrlFromDoc, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) } ?: emptyList()
                     } else {
                         fetchViewsales2Fallback(clean)
                     }
@@ -393,16 +497,15 @@ class DLSiteScraper @Inject constructor(
         val callback = "jQuery${(ts * 1103515245L).absoluteValue}_${ts}"
         val apiUrl = "https://chobit.cc/api/v1/dlsite/embed?callback=$callback&workno=$clean&_=$ts"
         val body = runCatching {
-            runInterruptible {
-                Jsoup.connect(apiUrl)
-                    .userAgent(NetworkHeaders.USER_AGENT)
-                    .header("Referer", NetworkHeaders.REFERER_DLSITE)
-                    .header("Accept", "*/*")
-                    .ignoreContentType(true)
-                    .timeout(10000)
-                    .execute()
-                    .body()
-            }
+            val request = Request.Builder()
+                .url(apiUrl)
+                .get()
+                .header("User-Agent", NetworkHeaders.USER_AGENT)
+                .header("Referer", NetworkHeaders.REFERER_DLSITE)
+                .header("Accept", "*/*")
+                .header(NetworkHeaders.HEADER_SILENT_IO_ERROR, NetworkHeaders.SILENT_IO_ERROR_ON)
+                .build()
+            scraperClient.newCall(request).awaitResponse().use { it.body?.string().orEmpty() }
         }.getOrDefault("")
         if (body.isBlank()) return ""
         val jsonp = body.trim()
@@ -579,7 +682,7 @@ class DLSiteScraper @Inject constructor(
         var lastEmpty = DlsiteSearchResult(items = emptyList(), canGoNext = false)
         for (u in urls) {
             Log.d("DLSiteScraper", "Searching URL: $u")
-            val doc = runInterruptible { connect(u, locale = locale).get() }
+            val doc = fetchDlsiteDocument(u, locale = locale)
             val parsed = parseDoc(doc)
             if (parsed.items.isNotEmpty()) return@withContext parsed
             lastEmpty = parsed
@@ -632,7 +735,11 @@ class DLSiteScraper @Inject constructor(
     suspend fun getInitialWorkDetail(workId: String, locale: String? = null): DlsiteWorkInitialDetail = withContext(Dispatchers.IO) {
         val clean = workId.trim().uppercase()
         if (clean.isBlank()) return@withContext DlsiteWorkInitialDetail(workInfo = null)
-        val doc = fetchWorkDocument(clean, locale = locale) ?: return@withContext DlsiteWorkInitialDetail(workInfo = null)
+        val doc = fetchWorkDocument(clean, locale = locale)
+            ?: return@withContext DlsiteWorkInitialDetail(
+                workInfo = null,
+                trialTracks = fetchChobitTracks(clean, locale)
+            )
         val workInfo = parseWorkInfo(clean, doc, locale)
             ?.let { withJapaneseCvFallback(clean, locale, it) }
         DlsiteWorkInitialDetail(
@@ -641,55 +748,93 @@ class DLSiteScraper @Inject constructor(
         )
     }
 
-    private fun parseWorkInfo(workId: String, doc: Document, locale: String? = null): DlsiteWorkInfo? {
-        val title = doc.selectFirst("#work_name")?.text()?.trim() ?: return null
-        val circle = doc.selectFirst(".maker_name a")?.text()?.trim() ?: ""
-        
+    internal fun parseWorkInfo(workId: String, doc: Document, locale: String? = null): DlsiteWorkInfo? {
+        val nuxt = parseDlsiteNuxtProduct(doc, expectedWorkId = workId)
+        val title = nuxt?.workName?.takeIf(String::isNotBlank)
+            ?: doc.selectFirst("#work_name")?.text()?.trim()?.takeIf(String::isNotBlank)
+            ?: return null
+        val circle = nuxt?.makerName?.takeIf(String::isNotBlank)
+            ?: doc.selectFirst(".maker_name a, .c-productInfo__makerName a, .c-productInfo__makerName")?.text()?.trim()
+            ?: ""
+
         val cvNames = parseCvNames(doc)
         val outline = doc.selectFirst("#work_outline")
-        var releaseDate = ""
-        outline?.select("tr")?.forEach { row ->
-            val th = row.selectFirst("th")?.text() ?: ""
-            if (releaseDate.isBlank() && (th.contains("販売日") || th.contains("発売日") || th.contains("发售日") || th.contains("發售日") || th.contains("Release", ignoreCase = true))) {
-                val txt = row.selectFirst("td")?.text()?.trim().orEmpty()
-                val m = Regex("""(\d{4})\D+(\d{1,2})\D+(\d{1,2})""").find(txt)
-                if (m != null) {
-                    val y = m.groupValues.getOrNull(1).orEmpty()
-                    val mo = m.groupValues.getOrNull(2).orEmpty().padStart(2, '0')
-                    val d = m.groupValues.getOrNull(3).orEmpty().padStart(2, '0')
-                    if (y.isNotBlank()) releaseDate = "$y-$mo-$d"
-                } else {
-                    releaseDate = parseEnglishReleaseDate(txt).orEmpty()
+        var releaseDate = nuxt?.releaseDate.orEmpty()
+        if (releaseDate.isBlank()) {
+            outline?.select("tr")?.forEach { row ->
+                val th = row.selectFirst("th")?.text() ?: ""
+                if (releaseDate.isBlank() && (th.contains("販売日") || th.contains("発売日") || th.contains("发售日") || th.contains("發售日") || th.contains("Release", ignoreCase = true))) {
+                    val txt = row.selectFirst("td")?.text()?.trim().orEmpty()
+                    val m = Regex("""(\d{4})\D+(\d{1,2})\D+(\d{1,2})""").find(txt)
+                    if (m != null) {
+                        val y = m.groupValues.getOrNull(1).orEmpty()
+                        val mo = m.groupValues.getOrNull(2).orEmpty().padStart(2, '0')
+                        val d = m.groupValues.getOrNull(3).orEmpty().padStart(2, '0')
+                        if (y.isNotBlank()) releaseDate = "$y-$mo-$d"
+                    } else {
+                        releaseDate = parseEnglishReleaseDate(txt).orEmpty()
+                    }
                 }
             }
         }
 
-        val ratingValue = doc.selectFirst("[itemprop=aggregateRating] meta[itemprop=ratingValue]")?.attr("content")?.trim()?.toDoubleOrNull()
-        val ratingCount = doc.selectFirst("[itemprop=aggregateRating] meta[itemprop=ratingCount]")?.attr("content")?.trim()?.toIntOrNull() ?: 0
-        val priceJpy = doc.selectFirst("[itemprop=offers] meta[itemprop=price]")?.attr("content")?.trim()?.toIntOrNull() ?: 0
+        val ratingValue = nuxt?.ratingValue
+            ?: doc.selectFirst("[itemprop=aggregateRating] meta[itemprop=ratingValue]")?.attr("content")?.trim()?.toDoubleOrNull()
+        val ratingCount = nuxt?.ratingCount?.takeIf { it > 0 }
+            ?: doc.selectFirst("[itemprop=aggregateRating] meta[itemprop=ratingCount]")?.attr("content")?.trim()?.toIntOrNull()
+            ?: 0
+        val priceJpy = nuxt?.priceJpy?.takeIf { it > 0 }
+            ?: doc.selectFirst("[itemprop=offers] meta[itemprop=price]")?.attr("content")?.trim()?.toIntOrNull()
+            ?: 0
 
         fun pickInt(text: String): Int {
             val m = Regex("""([\d,]+)""").find(text)
             return m?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull() ?: 0
         }
 
-        var dlCount = 0
-        doc.select(".work_right_info_item dt").forEach { dt ->
-            val label = dt.text().trim().replace("：", "")
-            val dd = dt.nextElementSibling() ?: return@forEach
-            val v = dd.text().trim()
-            if (label in listOf("售出数", "販売数", "DL数", "売上数", "Sales", "Downloads")) {
-                dlCount = pickInt(v)
+        var dlCount = nuxt?.dlCount ?: 0
+        if (dlCount == 0) {
+            doc.select(".work_right_info_item dt").forEach { dt ->
+                val label = dt.text().trim().replace("：", "")
+                val dd = dt.nextElementSibling() ?: return@forEach
+                val v = dd.text().trim()
+                if (label in listOf("售出数", "販売数", "DL数", "売上数", "Sales", "Downloads")) {
+                    dlCount = pickInt(v)
+                }
             }
         }
 
-        val tags = doc.select(".main_genre a").map { it.text().trim() }
-        val coverUrl = doc.selectFirst("meta[property=og:image]")?.attr("content") ?: ""
-        
-        // Parse description/story
-        val description = doc.selectFirst("#work_outline")?.html() ?: doc.selectFirst(".work_parts_area")?.html() ?: ""
+        val legacyGenreLinks = doc.select(".main_genre a")
+        val documentLanguage = doc.selectFirst("html")?.attr("lang")?.takeIf(String::isNotBlank)
+        val tags = if (nuxt != null && nuxt.genres.isNotEmpty()) {
+            nuxt.genres.map { it.name }
+        } else {
+            legacyGenreLinks.map { it.text().trim() }
+        }
+        val tagDetails = if (nuxt != null && nuxt.genres.isNotEmpty()) {
+            nuxt.toAlbumTags(documentLanguage)
+        } else {
+            parseDlsiteTags(legacyGenreLinks)
+        }
 
-        val galleryUrls = runCatching { extractGalleryUrls(doc, doc.baseUri()) }.getOrDefault(emptyList())
+        val rawCoverUrl = nuxt?.mainImageUrl?.takeIf(String::isNotBlank)
+            ?: doc.selectFirst("meta[property=og:image]")?.attr("content").orEmpty()
+        val normalizedCoverUrl = when {
+            rawCoverUrl.isBlank() -> ""
+            rawCoverUrl.startsWith("http://") || rawCoverUrl.startsWith("https://") -> rawCoverUrl
+            rawCoverUrl.startsWith("//") -> "https:$rawCoverUrl"
+            else -> "https:$rawCoverUrl"
+        }
+
+        val description = nuxt?.description?.takeIf(String::isNotBlank)
+            ?: doc.selectFirst("#work_outline")?.html()
+            ?: doc.selectFirst(".work_parts_area")?.html()
+            ?: ""
+
+        val galleryUrls = linkedSetOf<String>().apply {
+            addAll(nuxt?.sampleImageUrls.orEmpty())
+            addAll(runCatching { extractGalleryUrls(doc, doc.baseUri()) }.getOrDefault(emptyList()))
+        }.toList()
         val recommendations = runCatching { extractRecommendations(doc, doc.baseUri()) }.getOrDefault(DlsiteRecommendations())
 
         return DlsiteWorkInfo(
@@ -701,9 +846,9 @@ class DLSiteScraper @Inject constructor(
                 circle = circle,
                 cv = cvNames.joinToString(", "),
                 tags = tags,
-                        metadataLocale = locale?.takeIf(String::isNotBlank),
-                        tagDetails = parseDlsiteTags(doc.select(".main_genre a")),
-                coverUrl = if (coverUrl.startsWith("http")) coverUrl else "https:$coverUrl",
+                metadataLocale = locale?.takeIf(String::isNotBlank),
+                tagDetails = tagDetails,
+                coverUrl = normalizedCoverUrl,
                 ratingValue = ratingValue,
                 ratingCount = ratingCount,
                 releaseDate = releaseDate,
@@ -717,8 +862,106 @@ class DLSiteScraper @Inject constructor(
     }
 
     suspend fun getTracks(workId: String, locale: String? = null): List<Track> = withContext(Dispatchers.IO) {
-        val doc = fetchWorkDocument(workId, locale = locale) ?: return@withContext emptyList()
-        parseTracksFromWorkDocument(workId, locale, doc, allowFallback = true)
+        val clean = workId.trim().uppercase()
+        if (clean.isBlank()) return@withContext emptyList()
+        val doc = fetchWorkDocument(clean, locale = locale)
+        if (doc != null) {
+            return@withContext parseTracksFromWorkDocument(clean, locale, doc, allowFallback = true)
+        }
+        fetchChobitTracks(clean, locale)
+    }
+
+    private suspend fun fetchChobitTracks(
+        workId: String,
+        locale: String?,
+        fallbackHtml: String? = null
+    ): List<Track> {
+        var embedUrl = fetchChobitEmbedUrl(workId)
+        if (embedUrl.isBlank() && !fallbackHtml.isNullOrBlank()) {
+            embedUrl = parseChobitEmbedUrlFromHtml(fallbackHtml)
+        }
+        if (embedUrl.isBlank()) return emptyList()
+        val acceptLanguage = acceptLanguageForLocale(locale ?: com.asmr.player.i18n.AppLanguage.metadataLocale())
+        val embedDoc = runCatching {
+            val request = Request.Builder()
+                .url(embedUrl)
+                .get()
+                .header("User-Agent", NetworkHeaders.USER_AGENT)
+                .header("Referer", NetworkHeaders.REFERER_DLSITE)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", acceptLanguage)
+                .header(NetworkHeaders.HEADER_SILENT_IO_ERROR, NetworkHeaders.SILENT_IO_ERROR_ON)
+                .build()
+            scraperClient.newCall(request).awaitResponse().use { resp ->
+                Jsoup.parse(resp.body?.string().orEmpty(), resp.request.url.toString())
+            }
+        }.getOrNull() ?: return emptyList()
+        val t = parseTrackListFromDoc(embedDoc)
+        if (t.isNotEmpty()) return t
+        val v = parseVideoFromDoc(embedDoc)
+        if (v.isNotEmpty()) return v
+        return emptyList()
+    }
+
+    internal fun parseTrackListFromDoc(doc: Document): List<Track> {
+        val out = mutableListOf<Track>()
+        doc.select(".track-list li").forEach { item ->
+            val title = item.attr("data-title").ifEmpty { item.selectFirst(".name, .track_name")?.text()?.trim() } ?: "Unknown Trial"
+            val src = item.attr("data-src").trim().removePrefix("`").removeSuffix("`").trim()
+            val duration = parsePlaytimeSeconds(item.attr("data-playtime"))
+            val streamUrl = when {
+                src.isEmpty() -> ""
+                src.startsWith("//") -> "https:$src"
+                src.startsWith("/") -> "https://www.dlsite.com$src"
+                src.startsWith("http") -> src
+                else -> runCatching { URI(doc.baseUri()).resolve(src).toString() }.getOrDefault(src)
+            }
+            if (streamUrl.isNotBlank()) {
+                out.add(Track(albumId = 0, title = title, path = streamUrl, duration = duration))
+            }
+        }
+        return out
+    }
+
+    private fun parseVideoFromDoc(doc: Document): List<Track> {
+        val sources = doc.select("video source[src]")
+        if (sources.isEmpty()) return emptyList()
+        var bestSrc = ""
+        var bestRes = 0
+        sources.forEach { source ->
+            val src = source.attr("src").trim()
+            if (src.isBlank()) return@forEach
+            val resStr = source.attr("data-height").ifBlank { source.attr("data-res") }
+            val res = Regex("""(\d+)""").find(resStr)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (res > bestRes || bestSrc.isBlank()) {
+                bestRes = res
+                bestSrc = src
+            }
+        }
+        val fullSrc = when {
+            bestSrc.startsWith("//") -> "https:$bestSrc"
+            bestSrc.startsWith("http") -> bestSrc
+            else -> runCatching { URI(doc.baseUri()).resolve(bestSrc).toString() }.getOrDefault(bestSrc)
+        }
+        if (fullSrc.isBlank()) return emptyList()
+        return listOf(
+            Track(
+                albumId = 0,
+                title = if (bestRes > 0) "Sample Movie (${bestRes}p)" else "Sample Movie",
+                path = fullSrc,
+                duration = 0.0
+            )
+        )
+    }
+
+    private fun parseChobitEmbedUrlFromHtml(html: String): String {
+        val m = Regex("""https?://chobit\.cc/embed/[a-zA-Z0-9]+/[a-zA-Z0-9]+(?:\?[^"'<> ]+)?""").find(html)
+            ?: Regex("""//chobit\.cc/embed/[a-zA-Z0-9]+/[a-zA-Z0-9]+(?:\?[^"'<> ]+)?""").find(html)
+        if (m == null) return ""
+        var u = m.value.trim()
+        if (u.startsWith("//")) u = "https:$u"
+        if (!u.contains("dlsite=1")) u += if (u.contains("?")) "&dlsite=1" else "?dlsite=1"
+        return u
     }
 
     private suspend fun parseTracksFromWorkDocument(
@@ -727,59 +970,11 @@ class DLSiteScraper @Inject constructor(
         doc: Document,
         allowFallback: Boolean
     ): List<Track> {
-        fun parseTrackListFromDoc(doc: Document): List<Track> {
-            val out = mutableListOf<Track>()
-            doc.select(".track-list li").forEach { item ->
-                val title = item.attr("data-title").ifEmpty { item.selectFirst(".name, .track_name")?.text()?.trim() } ?: "Unknown Trial"
-                val src = item.attr("data-src").trim().removePrefix("`").removeSuffix("`").trim()
-                val streamUrl = when {
-                    src.isEmpty() -> ""
-                    src.startsWith("//") -> "https:$src"
-                    src.startsWith("/") -> "https://www.dlsite.com$src"
-                    src.startsWith("http") -> src
-                    else -> runCatching { URI(doc.baseUri()).resolve(src).toString() }.getOrDefault(src)
-                }
-                if (streamUrl.isNotBlank()) {
-                    out.add(Track(albumId = 0, title = title, path = streamUrl, duration = 0.0))
-                }
-            }
-            return out
-        }
-
-        fun parseVideoFromDoc(doc: Document): List<Track> {
-            val sources = doc.select("video source[src]")
-            if (sources.isEmpty()) return emptyList()
-            var bestSrc = ""
-            var bestRes = 0
-            sources.forEach { source ->
-                val src = source.attr("src").trim()
-                if (src.isBlank()) return@forEach
-                val resStr = source.attr("data-height").ifBlank { source.attr("data-res") }
-                val res = Regex("""(\d+)""").find(resStr)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                if (res > bestRes || bestSrc.isBlank()) {
-                    bestRes = res
-                    bestSrc = src
-                }
-            }
-            val fullSrc = when {
-                bestSrc.startsWith("//") -> "https:$bestSrc"
-                bestSrc.startsWith("http") -> bestSrc
-                else -> runCatching { URI(doc.baseUri()).resolve(bestSrc).toString() }.getOrDefault(bestSrc)
-            }
-            if (fullSrc.isBlank()) return emptyList()
-            return listOf(
-                Track(
-                    albumId = 0,
-                    title = if (bestRes > 0) "Sample Movie (${bestRes}p)" else "Sample Movie",
-                    path = fullSrc,
-                    duration = 0.0
-                )
-            )
-        }
-
-        fun parseTrialDownload(doc: Document): List<Track> {
-            val btn = doc.select("a[href*='trial_download']").firstOrNull() ?: return emptyList()
-            val downloadUrl = btn.attr("href").trim()
+        fun parseTrialDownload(doc0: Document): List<Track> {
+            val nuxtTrialUrl = parseDlsiteNuxtProduct(doc0)?.trialDownloadUrl.orEmpty()
+            val domHref = doc0.select("a[href*='trial_download'], a[href*='trial.dlsite.com']").firstOrNull()?.attr("href").orEmpty().trim()
+            val downloadUrl = nuxtTrialUrl.ifBlank { domHref }
+            if (downloadUrl.isBlank()) return emptyList()
             val fullUrl = when {
                 downloadUrl.startsWith("//") -> "https:$downloadUrl"
                 downloadUrl.startsWith("/") -> "https://www.dlsite.com$downloadUrl"
@@ -787,16 +982,6 @@ class DLSiteScraper @Inject constructor(
             }.trim()
             if (fullUrl.isBlank()) return emptyList()
             return listOf(Track(albumId = 0, title = appString(R.string.ui_trial_zip), path = fullUrl, duration = 0.0))
-        }
-
-        fun parseChobitFromHtml(html: String): String {
-            val m = Regex("""https?://chobit\.cc/embed/[a-zA-Z0-9]+/[a-zA-Z0-9]+(?:\?[^"'<> ]+)?""").find(html)
-                ?: Regex("""//chobit\.cc/embed/[a-zA-Z0-9]+/[a-zA-Z0-9]+(?:\?[^"'<> ]+)?""").find(html)
-            if (m == null) return ""
-            var u = m.value.trim()
-            if (u.startsWith("//")) u = "https:$u"
-            if (!u.contains("dlsite=1")) u += if (u.contains("?")) "&dlsite=1" else "?dlsite=1"
-            return u
         }
 
         suspend fun internal(workId0: String, doc0: Document, allowFallback0: Boolean): List<Track> {
@@ -814,34 +999,16 @@ class DLSiteScraper @Inject constructor(
             }
             if (tracks.isNotEmpty()) return tracks
 
-            var embedUrl = fetchChobitEmbedUrl(workId0)
-            if (embedUrl.isBlank()) {
-                embedUrl = parseChobitFromHtml(doc0.html())
-            }
-            if (embedUrl.isNotBlank()) {
-                val acceptLanguage = acceptLanguageForLocale(locale ?: com.asmr.player.i18n.AppLanguage.metadataLocale())
-                val embedDoc = runInterruptible {
-                    Jsoup.connect(embedUrl)
-                        .userAgent(NetworkHeaders.USER_AGENT)
-                        .header("Referer", NetworkHeaders.REFERER_DLSITE)
-                        .header("Accept-Language", acceptLanguage)
-                        .ignoreHttpErrors(true)
-                        .timeout(10000)
-                        .get()
-                }
-                val t = parseTrackListFromDoc(embedDoc)
-                if (t.isNotEmpty()) return t
-                val v = parseVideoFromDoc(embedDoc)
-                if (v.isNotEmpty()) return v
-            }
+            val chobitTracks = fetchChobitTracks(workId0, locale, fallbackHtml = doc0.html())
+            if (chobitTracks.isNotEmpty()) return chobitTracks
 
             if (allowFallback0) {
-                val jpLink = doc0.select("a.work_edition_linklist_item").firstOrNull { it.text().contains("日本語") }
-                val href = jpLink?.attr("href").orEmpty()
-                val jpId = DlsiteWorkNo.extractWorkNo(href)
-                if (jpId.isNotBlank() && jpId != workId0.uppercase()) {
-                    val jpDoc = fetchWorkDocument(jpId, locale = locale)
-                    val fallback = if (jpDoc != null) internal(jpId, jpDoc, allowFallback0 = false) else emptyList()
+                val fallbackIds = extractFallbackWorkIdsForTrials(workId0, doc0)
+                for (fallbackId in fallbackIds) {
+                    val directChobit = fetchChobitTracks(fallbackId, locale)
+                    if (directChobit.isNotEmpty()) return directChobit
+                    val jpDoc = fetchWorkDocument(fallbackId, locale = locale)
+                    val fallback = if (jpDoc != null) internal(fallbackId, jpDoc, allowFallback0 = false) else emptyList()
                     if (fallback.isNotEmpty()) return fallback
                 }
             }

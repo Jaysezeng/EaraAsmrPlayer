@@ -1,6 +1,9 @@
 package com.asmr.player.data.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.asmr.player.data.settings.AppProxyMode
 import com.asmr.player.data.settings.NetworkRouteSettings
 import com.asmr.player.data.settings.ProxyPasswordStore
@@ -43,6 +46,7 @@ class NetworkRouteManager @Inject constructor(
     private val systemProxySelector = ProxySelector.getDefault()
     private val connectionPools = CopyOnWriteArraySet<ConnectionPool>()
     private val dnsResolvers = ConcurrentHashMap<List<String>, Dns>()
+    private val lastNetworkSignature = AtomicReference<String?>(null)
 
     val proxySelector: ProxySelector = object : ProxySelector() {
         override fun select(uri: URI): List<Proxy> {
@@ -86,16 +90,54 @@ class NetworkRouteManager @Inject constructor(
 
     init {
         installSocksAuthenticator()
+        registerSystemNetworkObserver(context)
         scope.launch {
             settingsRepository.networkRouteSettings
                 .distinctUntilChanged()
                 .collect { settings ->
                     val previous = settingsRef.getAndSet(settings)
                     if (!previous.hasSameNetworkRouteAs(settings)) {
-                        dnsResolvers.clear()
-                        connectionPools.forEach(ConnectionPool::evictAll)
+                        resetConnections()
                     }
                 }
+        }
+    }
+
+    private fun resetConnections() {
+        dnsResolvers.clear()
+        connectionPools.forEach(ConnectionPool::evictAll)
+    }
+
+    private fun registerSystemNetworkObserver(context: Context) {
+        val connectivity = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull() ?: return
+        runCatching {
+            connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val hasVpn = runCatching {
+                        connectivity.getNetworkCapabilities(network)
+                            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                    }.getOrDefault(false)
+                    onNetworkSignatureChanged("${network.networkHandle}:$hasVpn")
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val hasVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    onNetworkSignatureChanged("${network.networkHandle}:$hasVpn")
+                }
+
+                override fun onLost(network: Network) {
+                    onNetworkSignatureChanged("lost:${network.networkHandle}")
+                }
+            })
+        }
+    }
+
+    private fun onNetworkSignatureChanged(signature: String) {
+        val previous = lastNetworkSignature.getAndSet(signature)
+        if (previous != null && previous != signature) {
+            resetConnections()
         }
     }
 

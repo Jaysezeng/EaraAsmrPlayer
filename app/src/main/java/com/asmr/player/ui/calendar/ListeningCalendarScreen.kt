@@ -116,6 +116,8 @@ fun ListeningCalendarScreen(
     isActive: Boolean = true,
     isDataActive: Boolean = isActive,
     onOpenDlsiteLogin: () -> Unit,
+    onOpenAsmrOneLogin: () -> Unit = {},
+    onOpenAsmrOneFavorites: () -> Unit = {},
     onOpenAlbum: (ListeningSessionEntity) -> Unit,
     viewModel: ListeningCalendarViewModel = hiltViewModel()
 ) {
@@ -129,6 +131,7 @@ fun ListeningCalendarScreen(
     val selectedDate by viewModel.selectedDate.collectAsStateWhileActive(isDataActive)
     val selectedSessions by viewModel.selectedSessions.collectAsStateWhileActive(isDataActive)
     val isDlsiteLoggedIn by viewModel.isDlsiteLoggedIn.collectAsStateWhileActive(isDataActive)
+    val asmrOneAuth by viewModel.asmrOneAuthState.collectAsStateWhileActive(isDataActive)
     val colorScheme = AsmrTheme.colorScheme
     val twoPane = LocalTabletLayout.current.twoPane
     val isCompact = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Compact
@@ -182,6 +185,14 @@ fun ListeningCalendarScreen(
             DlsiteAccountRow(
                 onOpenDlsiteLogin = onOpenDlsiteLogin,
                 isLoggedIn = isDlsiteLoggedIn,
+                colorScheme = colorScheme
+            )
+
+            AsmrOneAccountRow(
+                isLoggedIn = asmrOneAuth.isLoggedIn,
+                username = asmrOneAuth.username,
+                onOpenLogin = onOpenAsmrOneLogin,
+                onOpenFavorites = onOpenAsmrOneFavorites,
                 colorScheme = colorScheme
             )
 
@@ -291,6 +302,67 @@ private fun DlsiteAccountRow(
             colorScheme = colorScheme,
             minWidth = 58.dp,
             onClick = onOpenDlsiteLogin
+        )
+    }
+}
+
+@Composable
+private fun AsmrOneAccountRow(
+    isLoggedIn: Boolean,
+    username: String,
+    onOpenLogin: () -> Unit,
+    onOpenFavorites: () -> Unit,
+    colorScheme: AsmrColorScheme
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Person,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colorScheme.textSecondary
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "asmr.one 账号",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorScheme.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+                DlsiteLoginStatusTag(isLoggedIn = isLoggedIn, colorScheme = colorScheme)
+            }
+            Text(
+                text = if (isLoggedIn && username.isNotBlank()) {
+                    "已登录：$username · 查看云端收藏与歌单"
+                } else {
+                    "登录后可查看并同步 asmr.one 收藏与歌单"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isLoggedIn) {
+            SmallCalendarButton(
+                label = "收藏",
+                colorScheme = colorScheme,
+                minWidth = 52.dp,
+                onClick = onOpenFavorites
+            )
+        }
+        SmallCalendarButton(
+            label = if (isLoggedIn) appString(R.string.ui_manage) else appString(R.string.ui_log_in),
+            colorScheme = colorScheme,
+            minWidth = 58.dp,
+            onClick = onOpenLogin
         )
     }
 }

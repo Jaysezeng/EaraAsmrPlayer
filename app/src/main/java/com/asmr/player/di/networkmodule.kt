@@ -26,6 +26,7 @@ import javax.inject.Named
 import com.asmr.player.data.remote.TrafficStatsInterceptor
 import com.asmr.player.data.remote.NetworkHeaders
 import com.asmr.player.data.remote.NetworkRouteManager
+import com.asmr.player.data.remote.auth.AsmrOneAuthStore
 import com.asmr.player.subtitle.DEEPSEEK_TRANSLATION_CONCURRENCY
 import com.asmr.player.util.MessageManager
 import com.asmr.player.util.ASMR_ONE_SITE_FAILURE_MESSAGE
@@ -94,7 +95,8 @@ object NetworkModule {
         messageManager: MessageManager,
         trafficStatsInterceptor: TrafficStatsInterceptor,
         deviceIdentityStore: DeviceIdentityStore,
-        networkRouteManager: NetworkRouteManager
+        networkRouteManager: NetworkRouteManager,
+        asmrOneAuthStore: AsmrOneAuthStore
     ): OkHttpClient {
         val logging = HttpLoggingInterceptor().apply {
             redactHeader("Authorization")
@@ -107,6 +109,8 @@ object NetworkModule {
             val isAsmrOneRequest = isAsmrOneSiteRequest(host, request.url.encodedPath)
             val suppressAutoErrorMessage =
                 request.header(NetworkHeaders.HEADER_SILENT_IO_ERROR) == NetworkHeaders.SILENT_IO_ERROR_ON
+            val skipAsmrOneAuth =
+                request.header(NetworkHeaders.HEADER_SKIP_ASMR_ONE_AUTH) == NetworkHeaders.SKIP_ASMR_ONE_AUTH_ON
             
             val builder = request.newBuilder()
                 .header("User-Agent", NetworkHeaders.USER_AGENT)
@@ -118,13 +122,22 @@ object NetworkModule {
             if (suppressAutoErrorMessage) {
                 builder.removeHeader(NetworkHeaders.HEADER_SILENT_IO_ERROR)
             }
+            if (skipAsmrOneAuth) {
+                builder.removeHeader(NetworkHeaders.HEADER_SKIP_ASMR_ONE_AUTH)
+            }
 
-            if (host.contains("asmr.one")) {
+            val isDirectAsmrOneHost = ASMR_ONE_SITE_DOMAINS.any { domain ->
+                host == domain || host.endsWith(".$domain")
+            }
+            if (isDirectAsmrOneHost) {
                 builder.header("Origin", "https://www.asmr.one")
                 builder.header("Referer", "https://www.asmr.one/")
-            } else if (host.contains("asmr-100.com") || host.contains("asmr-200.com") || host.contains("asmr-300.com")) {
-                builder.header("Origin", "https://www.asmr.one")
-                builder.header("Referer", "https://www.asmr.one/")
+                if (!skipAsmrOneAuth && request.header("Authorization") == null) {
+                    val token = asmrOneAuthStore.getToken()
+                    if (token.isNotBlank()) {
+                        builder.header("Authorization", "Bearer $token")
+                    }
+                }
             } else if (host.contains("dlsite.")) {
                 if (request.header("Referer") == null) {
                     builder.header("Referer", "https://www.dlsite.com/")

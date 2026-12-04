@@ -498,6 +498,7 @@ fun AlbumDetailScreen(
     onAddMediaItemsToFavorites: (List<MediaItem>) -> Unit = {},
     onOpenPlaylistPicker: (MediaItem) -> Unit = {},
     onOpenDlsiteLogin: () -> Unit = {},
+    onOpenAsmrOneLogin: () -> Unit = {},
     onOpenAlbumByRj: (String, DlsiteRecommendedWork?) -> Unit = { _, _ -> },
     onSearchKeyword: (String) -> Unit = {},
     initialTab: Int? = null,
@@ -534,6 +535,7 @@ fun AlbumDetailScreen(
         mutableStateOf(viewModel.hasCachedAlbum(albumId, rjCode))
     }
     var showAsmrDownloadDialog by remember { mutableStateOf(false) }
+    var showAsmrOneCloudDialog by remember { mutableStateOf(false) }
     var isPreparingDownload by remember { mutableStateOf(false) }
     var showOnlineSaveDialog by remember { mutableStateOf(false) }
     var pendingOnlineSaveSelection by remember { mutableStateOf<PendingOnlineSaveSelection?>(null) }
@@ -1371,6 +1373,7 @@ fun AlbumDetailScreen(
                                         resourceSource = model.resourceSource,
                                         onResourceSourceChange = viewModel::selectResourceSource,
                                         onRefreshAsmrOne = { viewModel.refreshAsmrOneSection() },
+                                        onOpenAsmrOneCloudSync = { showAsmrOneCloudDialog = true },
                                         onRefreshTrial = { viewModel.refreshDlsiteTrialSection() },
                                         onDownloadTrial = {
                                             downloadDisabledPaths = emptySet()
@@ -1575,6 +1578,15 @@ fun AlbumDetailScreen(
                     canUseAsmrOneOnlineTreeActions(
                         selectedTab = selectedTab,
                         hasAsmrOneTree = asmrOneTree.isNotEmpty()
+                    )
+                }
+                if (showAsmrOneCloudDialog) {
+                    com.asmr.player.ui.asmrone.AsmrOneCloudActionDialog(
+                        rjCode = model.baseRjCode.ifBlank { model.rjCode },
+                        knownWorkId = model.asmrOneWorkId?.toIntOrNull(),
+                        title = album.title,
+                        onDismiss = { showAsmrOneCloudDialog = false },
+                        onOpenLogin = onOpenAsmrOneLogin
                     )
                 }
                 if (showAsmrDownloadDialog) {

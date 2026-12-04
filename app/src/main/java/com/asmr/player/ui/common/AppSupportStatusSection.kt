@@ -5,7 +5,12 @@ import com.asmr.player.R
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,11 +33,39 @@ fun AppSupportStatusSection(
     onUseSystemDns: () -> Unit,
     onCustomDnsServerApplied: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenAsmrOneLogin: () -> Unit = {},
+    onOpenAsmrOneFavorites: () -> Unit = {},
     drawerStatusViewModel: DrawerStatusViewModel = hiltViewModel()
 ) {
     // 完整收听数据集中在「ASMR 看板」页面，这里负责服务测试与网络路由配置。
+    val colorScheme = AsmrTheme.colorScheme
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SiteStatusSection(viewModel = drawerStatusViewModel)
+        HorizontalDivider(color = colorScheme.textSecondary.copy(alpha = 0.14f))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "asmr.one 账号与收藏",
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenAsmrOneLogin,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("账号登录 / 管理")
+                }
+                Button(
+                    onClick = onOpenAsmrOneFavorites,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("查看云端收藏")
+                }
+            }
+        }
         NetworkRouteSettingsSection(
             settings = networkSettings,
             onUseSystemProxy = onUseSystemProxy,

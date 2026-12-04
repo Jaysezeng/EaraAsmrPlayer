@@ -1065,6 +1065,7 @@ internal fun AlbumDlsiteInfoBreadcrumbTab(
     resourceSource: AlbumResourceSource,
     onResourceSourceChange: (AlbumResourceSource) -> Unit,
     onRefreshAsmrOne: () -> Unit,
+    onOpenAsmrOneCloudSync: () -> Unit = {},
     onRefreshTrial: () -> Unit,
     onDownloadTrial: () -> Unit,
     onPlayTracks: (Album, List<Track>, Track) -> Unit,
@@ -1198,6 +1199,12 @@ internal fun AlbumDlsiteInfoBreadcrumbTab(
                         valueTextAlign = androidx.compose.ui.text.style.TextAlign.End,
                         tagPrefix = "album_resource_source"
                     )
+                    IconButton(
+                        onClick = onOpenAsmrOneCloudSync,
+                        colors = sectionActionIconColors
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = "asmr.one 云端收藏")
+                    }
                     IconButton(
                         onClick = onRefreshAsmrOne,
                         enabled = !isLoadingAsmrOne,

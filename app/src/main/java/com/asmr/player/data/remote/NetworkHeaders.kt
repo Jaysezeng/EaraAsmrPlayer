@@ -7,7 +7,9 @@ object NetworkHeaders {
     const val REFERER_DLSITE = "https://www.dlsite.com/"
     const val HEADER_SILENT_IO_ERROR = "X-Silent-IO-Error"
     const val HEADER_EARA_DEVICE_ID = "X-Eara-Device-Id"
+    const val HEADER_SKIP_ASMR_ONE_AUTH = "X-Skip-AsmrOne-Auth"
     const val SILENT_IO_ERROR_ON = "1"
+    const val SKIP_ASMR_ONE_AUTH_ON = "1"
 
     val ACCEPT_LANGUAGE: String
         get() = getAcceptLanguage()
