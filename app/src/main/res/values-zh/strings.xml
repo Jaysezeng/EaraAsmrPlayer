@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Eara</string>
+    <string name="app_name" translatable="false">Eara Custom</string>
     <string name="ui_lrcs_have_been_exported_for_legacy_subtitles">"已为旧版字幕补导出 %1$s 个 LRC，"</string>
     <string name="ui_another_were_not_exported_because_the_directory_was">"另有 %1$s 个因目录不可写未导出"</string>
     <string name="ui_and_keep_existing_files_with_the_same_name">"，并保留 %1$s 个已有同名文件"</string>

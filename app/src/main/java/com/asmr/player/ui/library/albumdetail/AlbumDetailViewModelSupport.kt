@@ -728,6 +728,7 @@ private fun inferDlsiteTrialMediaType(title: String, url: String): TreeFileType?
     val normalizedTitle = title.trim()
     if (normalizedTitle.contains("ZIP", ignoreCase = true)) return null
     if (normalizedUrl.contains("trial_download", ignoreCase = true)) return null
+    if (normalizedUrl.substringBefore('?').endsWith(".zip", ignoreCase = true)) return null
     if (isVideoPreviewUrl(normalizedUrl)) return TreeFileType.Video
 
     return when (treeFileTypeForNode(normalizedTitle, normalizedUrl)) {

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Eara</string>
+    <string name="app_name" translatable="false">Eara Custom</string>
     <string name="ui_lrcs_have_been_exported_for_legacy_subtitles">"%1$s LRCs have been exported for legacy subtitles."</string>
     <string name="ui_another_were_not_exported_because_the_directory_was">"Another %1$s were not exported because the directory was not writable."</string>
     <string name="ui_and_keep_existing_files_with_the_same_name">", and keep %1$s existing files with the same name"</string>

@@ -54,7 +54,7 @@ class TabletNavigationRailTest {
         assertTrue("导航按钮应靠下排列，底部仅保留安全间距", railBounds.bottom - settingsBounds.bottom <= navigationBottom + 16.dp)
         composeRule.onNodeWithTag("tabletNavigation:我的分组").assertIsSelected()
         composeRule.onNodeWithText("更多").assertDoesNotExist()
-        composeRule.onNodeWithText("Eara").assertIsDisplayed()
+        composeRule.onNodeWithText("Eara Custom").assertIsDisplayed()
         val brandBounds = composeRule.onNodeWithTag("tabletBrand").getUnclippedBoundsInRoot()
         val firstNavigationBounds = composeRule.onNodeWithTag("tabletNavigation:本地库").getUnclippedBoundsInRoot()
         assertTrue("品牌标识应位于导航项上方", brandBounds.bottom <= firstNavigationBounds.top)
