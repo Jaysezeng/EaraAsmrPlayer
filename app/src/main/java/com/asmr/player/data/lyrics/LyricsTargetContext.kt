@@ -1,6 +1,7 @@
 package com.asmr.player.data.lyrics
 
 import androidx.media3.common.MediaItem
+import com.asmr.player.util.AlbumWorkNo
 import com.asmr.player.util.RemoteSubtitleSource
 import com.asmr.player.util.decodeRemoteSubtitleSources
 import com.asmr.player.util.TrackKeyNormalizer
@@ -21,8 +22,30 @@ data class LyricsTargetContext(
     val albumId: Long,
     val albumIdentity: String,
     val relativePathNoExt: String,
-    val remoteSubtitleSources: List<RemoteSubtitleSource> = emptyList()
-)
+    val remoteSubtitleSources: List<RemoteSubtitleSource> = emptyList(),
+    val albumTitle: String = "",
+    val rawRelativePathNoExt: String = "",
+    val durationMs: Long? = null
+) {
+    fun extractWorkCodes(extraHints: List<String> = emptyList()): List<String> {
+        val candidates = buildList {
+            add(albumIdentity)
+            addAll(extraHints)
+            add(albumTitle)
+            add(mediaId)
+        }
+        return candidates.asSequence()
+            .mapNotNull { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isBlank()) return@mapNotNull null
+                AlbumWorkNo.normalizeWorkNo(trimmed, minimumDigits = 6)
+                    .ifBlank { AlbumWorkNo.extractWorkNo(trimmed) }
+                    .takeIf { it.isNotBlank() }
+            }
+            .distinct()
+            .toList()
+    }
+}
 
 fun lyricsTargetContextFromMediaItem(item: MediaItem?): LyricsTargetContext? {
     item ?: return null
@@ -31,6 +54,7 @@ fun lyricsTargetContextFromMediaItem(item: MediaItem?): LyricsTargetContext? {
 
     val extras = item.mediaMetadata.extras
     val title = item.mediaMetadata.title?.toString().orEmpty().trim()
+    val albumTitle = item.mediaMetadata.albumTitle?.toString().orEmpty().trim()
     val group = extras?.getString(EXTRA_TRACK_GROUP).orEmpty()
     val trackId = extras?.getLong("track_id") ?: 0L
     val albumId = extras?.getLong("album_id") ?: 0L
@@ -39,6 +63,7 @@ fun lyricsTargetContextFromMediaItem(item: MediaItem?): LyricsTargetContext? {
     val albumIdentity = rjCode.trim().ifBlank { workId.trim() }
     val relativePathNoExt = extras?.getString(EXTRA_LYRICS_RELATIVE_PATH_NO_EXT).orEmpty()
     val remoteSubtitleSources = decodeRemoteSubtitleSources(extras?.getString(EXTRA_REMOTE_SUBTITLE_SOURCES_JSON))
+    val durationMs = item.mediaMetadata.durationMs?.takeIf { it > 0L }
     return buildLyricsTargetContext(
         mediaId = mediaId,
         title = title,
@@ -47,7 +72,9 @@ fun lyricsTargetContextFromMediaItem(item: MediaItem?): LyricsTargetContext? {
         albumId = albumId,
         albumIdentity = albumIdentity,
         relativePathNoExt = relativePathNoExt,
-        remoteSubtitleSources = remoteSubtitleSources
+        remoteSubtitleSources = remoteSubtitleSources,
+        albumTitle = albumTitle,
+        durationMs = durationMs
     )
 }
 
@@ -68,7 +95,9 @@ private fun buildLyricsTargetContext(
     albumId: Long,
     albumIdentity: String,
     relativePathNoExt: String,
-    remoteSubtitleSources: List<RemoteSubtitleSource>
+    remoteSubtitleSources: List<RemoteSubtitleSource>,
+    albumTitle: String = "",
+    durationMs: Long? = null
 ): LyricsTargetContext {
     val normalizedRelativePath = TrackKeyNormalizer.normalizeRelativePath(relativePathNoExt)
     val exactTargetKey = buildExactTargetKey(
@@ -101,7 +130,10 @@ private fun buildLyricsTargetContext(
         albumId = albumId,
         albumIdentity = normalizeAlbumIdentity(albumIdentity),
         relativePathNoExt = normalizedRelativePath,
-        remoteSubtitleSources = remoteSubtitleSources
+        remoteSubtitleSources = remoteSubtitleSources,
+        albumTitle = albumTitle,
+        rawRelativePathNoExt = relativePathNoExt.trim(),
+        durationMs = durationMs
     )
 }
 

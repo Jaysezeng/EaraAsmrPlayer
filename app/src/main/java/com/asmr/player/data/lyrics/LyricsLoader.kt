@@ -11,6 +11,7 @@ import androidx.media3.common.MediaItem
 import com.asmr.player.data.local.db.dao.AlbumDao
 import com.asmr.player.data.local.db.dao.RemoteSubtitleSourceDao
 import com.asmr.player.data.local.db.dao.TrackDao
+import com.asmr.player.data.local.db.entities.AlbumEntity
 import com.asmr.player.data.local.db.entities.LocalTreeCacheEntity
 import com.asmr.player.data.local.db.entities.SubtitleEntity
 import com.asmr.player.data.local.db.entities.TrackEntity
@@ -18,6 +19,8 @@ import com.asmr.player.data.local.db.entities.titleForDisplay
 import com.asmr.player.data.remote.NetworkHeaders
 import com.asmr.player.data.remote.auth.DlsiteAuthStore
 import com.asmr.player.data.remote.auth.buildDlsiteCookieHeader
+import com.asmr.player.data.remote.download.DownloadDestinationStore
+import com.asmr.player.data.remote.download.DownloadStorageGateway
 import com.asmr.player.ui.library.LocalTreeLeafCacheEntry
 import com.asmr.player.ui.library.TreeFileType
 import com.asmr.player.util.EmbeddedMediaExtractor
@@ -27,6 +30,7 @@ import com.asmr.player.util.SubtitleEntry
 import com.asmr.player.util.SubtitleMatchCandidate
 import com.asmr.player.util.SubtitleMatchSupport
 import com.asmr.player.util.SubtitleParser
+import com.asmr.player.util.isOnlineTrackPath
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -59,9 +63,32 @@ class LyricsLoader @Inject constructor(
     private val albumDao: AlbumDao,
     private val remoteSubtitleSourceDao: RemoteSubtitleSourceDao,
     private val manualLyricsSourceRepository: ManualLyricsSourceRepository,
+    private val downloadDirectorySubtitleResolver: DownloadDirectorySubtitleResolver,
     private val okHttpClient: OkHttpClient,
     @ApplicationContext private val context: Context
 ) {
+    internal constructor(
+        database: com.asmr.player.data.local.db.AppDatabase,
+        trackDao: TrackDao,
+        albumDao: AlbumDao,
+        remoteSubtitleSourceDao: RemoteSubtitleSourceDao,
+        manualLyricsSourceRepository: ManualLyricsSourceRepository,
+        okHttpClient: OkHttpClient,
+        context: Context
+    ) : this(
+        database = database,
+        trackDao = trackDao,
+        albumDao = albumDao,
+        remoteSubtitleSourceDao = remoteSubtitleSourceDao,
+        manualLyricsSourceRepository = manualLyricsSourceRepository,
+        downloadDirectorySubtitleResolver = DownloadDirectorySubtitleResolver(
+            destinationStore = DownloadDestinationStore(context),
+            storage = DownloadStorageGateway(context)
+        ),
+        okHttpClient = okHttpClient,
+        context = context
+    )
+
     private val gson = Gson()
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -115,9 +142,35 @@ class LyricsLoader @Inject constructor(
         }
 
         if (track == null) {
+            val localDownloadResult = if (isOnlineTrackPath(target.mediaId)) {
+                loadDownloadDirectoryLyrics(target, album = resolveAlbumForOnlineTarget(target), cache = cache)
+            } else {
+                null
+            }
+            if (localDownloadResult != null && localDownloadResult.entries.isNotEmpty() && localDownloadResult.isHighConfidence) {
+                return LyricsResult(title = title, lyrics = localDownloadResult.entries)
+            }
+
             val remoteSources = target.remoteSubtitleSources.ifEmpty { OnlineLyricsStore.get(target.mediaId) }
             val remoteLyrics = if (remoteSources.isNotEmpty()) loadRemoteLyrics(remoteSources) else emptyList()
-            return LyricsResult(title = title, lyrics = remoteLyrics)
+            if (remoteLyrics.isNotEmpty()) {
+                return LyricsResult(title = title, lyrics = remoteLyrics)
+            }
+
+            if (localDownloadResult != null && localDownloadResult.entries.isNotEmpty()) {
+                return LyricsResult(title = title, lyrics = localDownloadResult.entries)
+            }
+            return LyricsResult(title = title, lyrics = emptyList())
+        }
+
+        val isSavedOnlineTrack = isOnlineTrackPath(track.path)
+        val savedOnlineLocalResult = if (isSavedOnlineTrack) {
+            loadDownloadDirectoryLyrics(target, album = albumDao.getAlbumById(track.albumId), cache = cache)
+        } else {
+            null
+        }
+        if (savedOnlineLocalResult != null && savedOnlineLocalResult.entries.isNotEmpty() && savedOnlineLocalResult.isHighConfidence) {
+            return LyricsResult(title = title, lyrics = savedOnlineLocalResult.entries, exactTrackTitle = exactTrackTitle)
         }
 
         val embedded = cache?.embedded?.takeIf { it.first == track.path }?.second
@@ -134,7 +187,7 @@ class LyricsLoader @Inject constructor(
             subs = trackDao.getSubtitlesForTrack(track.id)
         }
 
-        if (subs.isEmpty() && track.path.trim().startsWith("http", ignoreCase = true)) {
+        if (subs.isEmpty() && isSavedOnlineTrack) {
             val remoteSources = target.remoteSubtitleSources.ifEmpty {
                 remoteSubtitleSourceDao.getSourcesForTrackOnce(track.id).mapNotNull { src ->
                     val url = src.url.trim()
@@ -149,6 +202,10 @@ class LyricsLoader @Inject constructor(
             }
         }
 
+        if (subs.isEmpty() && savedOnlineLocalResult != null && savedOnlineLocalResult.entries.isNotEmpty()) {
+            return LyricsResult(title = title, lyrics = savedOnlineLocalResult.entries, exactTrackTitle = exactTrackTitle)
+        }
+
         return subtitleResult(title, subs, exactTrackTitle)
     }
 
@@ -161,6 +218,38 @@ class LyricsLoader @Inject constructor(
         val key = "${manual.sourceUri}|${manual.updatedAt}"
         return cache?.manual?.takeIf { it.first == key }?.second
             ?: readLyricsFromUri(manual.sourceUri).also { cache?.manual = key to it }
+    }
+
+    private suspend fun resolveAlbumForOnlineTarget(target: LyricsTargetContext): AlbumEntity? {
+        return target.albumId.takeIf { it > 0L }?.let { albumId ->
+            runCatching { albumDao.getAlbumById(albumId) }.getOrNull()
+        }
+    }
+
+    private suspend fun loadDownloadDirectoryLyrics(
+        target: LyricsTargetContext,
+        album: AlbumEntity?,
+        cache: LyricsReadCache?,
+    ): LocalDownloadSubtitleResult? {
+        val cacheKey = "${target.exactTargetKey}|${target.mediaId}|${album?.id ?: 0L}"
+        cache?.downloadDir?.takeIf { it.first == cacheKey }?.let { return it.second }
+
+        val extraWorkHints = album?.let { listOf(it.rjCode, it.workId, it.title) }.orEmpty()
+        val extraWorkDirs = album?.getAllLocalRoots().orEmpty()
+        val resolved = runCatching {
+            downloadDirectorySubtitleResolver.resolve(
+                target = target,
+                extraWorkHints = extraWorkHints,
+                extraWorkDirectories = extraWorkDirs,
+            )
+        }.getOrNull()?.let { result ->
+            val distinctEntries = result.entries
+                .distinctBy { it.startMs to (it.endMs to it.text) }
+                .sortedBy { it.startMs }
+            if (distinctEntries.isEmpty()) null else result.copy(entries = distinctEntries)
+        }
+        cache?.downloadDir = cacheKey to resolved
+        return resolved
     }
 
     private suspend fun importBestLyricsIfPossible(track: TrackEntity, target: LyricsTargetContext): List<SubtitleEntry> {
@@ -437,5 +526,6 @@ class LyricsLoader @Inject constructor(
     private class LyricsReadCache {
         var embedded: Pair<String, List<SubtitleEntry>>? = null
         var manual: Pair<String, List<SubtitleEntry>>? = null
+        var downloadDir: Pair<String, LocalDownloadSubtitleResult?>? = null
     }
 }

@@ -246,7 +246,47 @@ data class DlsiteRecommendations(
     val circleWorks: List<DlsiteRecommendedWork> = emptyList(),
     val sameVoiceWorks: List<DlsiteRecommendedWork> = emptyList(),
     val alsoBoughtWorks: List<DlsiteRecommendedWork> = emptyList()
-)
+) {
+    fun isEmpty(): Boolean =
+        circleWorks.isEmpty() && sameVoiceWorks.isEmpty() && alsoBoughtWorks.isEmpty()
+
+    fun isNotEmpty(): Boolean = !isEmpty()
+}
+
+internal fun mergeDlsiteRecommendations(
+    primary: DlsiteRecommendations,
+    secondary: DlsiteRecommendations
+): DlsiteRecommendations {
+    fun mergePreferNonBlank(
+        first: List<DlsiteRecommendedWork>,
+        second: List<DlsiteRecommendedWork>
+    ): List<DlsiteRecommendedWork> {
+        if (first.isEmpty()) return second
+        if (second.isEmpty()) return first
+        val secondaryById = second.associateBy { it.rjCode.trim().uppercase() }
+        val merged = first.map { p ->
+            val s = secondaryById[p.rjCode.trim().uppercase()]
+            if (s == null) {
+                p
+            } else {
+                p.copy(
+                    title = p.title.ifBlank { s.title },
+                    coverUrl = p.coverUrl.ifBlank { s.coverUrl },
+                    ribbon = p.ribbon ?: s.ribbon
+                )
+            }
+        }
+        val existing = merged.mapTo(hashSetOf()) { it.rjCode.trim().uppercase() }
+        val appended = second.filter { it.rjCode.trim().uppercase() !in existing }
+        return (merged + appended).distinctBy { it.rjCode.trim().uppercase() }
+    }
+
+    return DlsiteRecommendations(
+        circleWorks = mergePreferNonBlank(primary.circleWorks, secondary.circleWorks),
+        sameVoiceWorks = mergePreferNonBlank(primary.sameVoiceWorks, secondary.sameVoiceWorks),
+        alsoBoughtWorks = mergePreferNonBlank(primary.alsoBoughtWorks, secondary.alsoBoughtWorks)
+    )
+}
 
 data class DlsiteSearchResult(
     val items: List<Album>,
@@ -378,6 +418,9 @@ class DLSiteScraper @Inject constructor(
     private val verifiedTranslationParents = object : LinkedHashMap<String, String>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 64
     }
+    private val recommendationsCache = object : LinkedHashMap<String, Pair<Long, DlsiteRecommendations>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, DlsiteRecommendations>>?): Boolean = size > 64
+    }
 
     private fun normalizeUrl(src: String, baseUrl: String): String {
         val trimmed = src.trim()
@@ -439,8 +482,19 @@ class DLSiteScraper @Inject constructor(
             val clean = workId.trim().uppercase()
             if (clean.isBlank()) return@withContext DlsiteRecommendations()
 
+            val requestedLocale = locale?.trim().takeIf { !it.isNullOrBlank() }
+                ?: com.asmr.player.i18n.AppLanguage.metadataLocale()
+            val cacheKey = "$clean|$requestedLocale"
+            val now = System.currentTimeMillis()
+            val cached = synchronized(recommendationsCache) {
+                recommendationsCache[cacheKey]?.takeIf { (savedAt, _) ->
+                    (now - savedAt) in 0L..RECOMMENDATIONS_CACHE_TTL_MS
+                }?.second
+            }
+            if (cached != null) return@withContext cached
+
             // 1. 获取主页面以查找异步加载推荐的 data-href
-            val mainDoc = runCatching { fetchDlsiteDocument("$workBaseUrl$clean.html", locale = locale) }.getOrNull()
+            val mainDoc = runCatching { fetchDlsiteDocument("$workBaseUrl$clean.html", locale = requestedLocale) }.getOrNull()
 
             // 2. 提取各推荐板块的 URL
             val circleWorksUrl = mainDoc?.selectFirst("div[data-type=maker_works], div.recommend_list[data-href*='maker_works']")?.attr("data-href")
@@ -456,27 +510,27 @@ class DLSiteScraper @Inject constructor(
                     "$DLSITE_DOMAIN${storeSegment()}/load/recommend/v2/=/type/viewsales2/reject/RG68316/product_id/$id.html"
                 )
                 for (u in candidates) {
-                    val parsed = runCatching { fetchDlsiteDocument(u, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
+                    val parsed = runCatching { fetchDlsiteDocument(u, locale = requestedLocale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     if (!parsed.isNullOrEmpty()) return parsed
                 }
                 return emptyList()
             }
 
-            // 4. 并行执行抓取任务
-            coroutineScope {
+            // 4. 并行执行抓取任务，并与主页面内联推荐合并兜底
+            val fetched = coroutineScope {
                 val circleDeferred = async {
                     circleWorksUrl?.let { url ->
-                        runCatching { fetchDlsiteDocument(url, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
+                        runCatching { fetchDlsiteDocument(url, locale = requestedLocale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     } ?: emptyList()
                 }
                 val sameVoiceDeferred = async {
                     sameVoiceWorksUrl?.let { url ->
-                        runCatching { fetchDlsiteDocument(url, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) }
+                        runCatching { fetchDlsiteDocument(url, locale = requestedLocale) }.getOrNull()?.let { parseRecommendHtml(it) }
                     } ?: emptyList()
                 }
                 val alsoBoughtDeferred = async {
                     if (!alsoBoughtUrlFromDoc.isNullOrBlank()) {
-                        runCatching { fetchDlsiteDocument(alsoBoughtUrlFromDoc, locale = locale) }.getOrNull()?.let { parseRecommendHtml(it) } ?: emptyList()
+                        runCatching { fetchDlsiteDocument(alsoBoughtUrlFromDoc, locale = requestedLocale) }.getOrNull()?.let { parseRecommendHtml(it) } ?: emptyList()
                     } else {
                         fetchViewsales2Fallback(clean)
                     }
@@ -488,6 +542,16 @@ class DLSiteScraper @Inject constructor(
                     alsoBoughtWorks = alsoBoughtDeferred.await()
                 )
             }
+            val inlineFallback = mainDoc?.let { doc ->
+                runCatching { extractRecommendations(doc, doc.baseUri()) }.getOrNull()
+            } ?: DlsiteRecommendations()
+            val merged = mergeDlsiteRecommendations(fetched, inlineFallback)
+            if (merged.isNotEmpty()) {
+                synchronized(recommendationsCache) {
+                    recommendationsCache[cacheKey] = System.currentTimeMillis() to merged
+                }
+            }
+            merged
         }
 
     private suspend fun fetchChobitEmbedUrl(workId: String): String {
@@ -1116,5 +1180,9 @@ class DLSiteScraper @Inject constructor(
             sameVoiceWorks = parseWorks(sameVoiceContainer),
             alsoBoughtWorks = parseWorks(alsoBoughtContainer)
         )
+    }
+
+    private companion object {
+        const val RECOMMENDATIONS_CACHE_TTL_MS = 15L * 60_000L
     }
 }

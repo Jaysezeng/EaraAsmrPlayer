@@ -207,6 +207,8 @@ data class AlbumDetailModel(
     val asmrOneTree: List<AsmrOneTrackNodeResponse>,
     val dlsitePlayTree: List<AsmrOneTrackNodeResponse>,
     val isLoadingDlsite: Boolean,
+    val isLoadingDlsiteRecommendations: Boolean = false,
+    val hasLoadedDlsiteRecommendations: Boolean = false,
     val isLoadingDlsiteTrial: Boolean,
     val isLoadingAsmrOne: Boolean,
     val isLoadingDlsitePlay: Boolean,
@@ -225,6 +227,55 @@ internal fun resolveAlbumDetailRj(routeRj: String?, localAlbum: Album?): String 
         .map(AlbumWorkNo::extractWorkNo)
         .firstOrNull { it.isNotBlank() }
         .orEmpty()
+}
+
+private fun extractDlsiteWorkNoFromCandidate(raw: String): String {
+    val direct = DlsiteWorkNo.extractWorkNo(raw, minimumDigits = 6)
+    if (direct.isNotBlank()) return direct
+    if (!raw.contains('%')) return ""
+    val decoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault("")
+    if (decoded.isBlank() || decoded == raw) return ""
+    return DlsiteWorkNo.extractWorkNo(decoded, minimumDigits = 6)
+}
+
+internal fun resolveDlsiteRecommendationWorkNo(routeRj: String?, localAlbum: Album?): String {
+    return sequenceOf(
+        routeRj.orEmpty(),
+        localAlbum?.rjCode.orEmpty(),
+        localAlbum?.workId.orEmpty(),
+        localAlbum?.title.orEmpty(),
+        localAlbum?.path.orEmpty(),
+        localAlbum?.localPath.orEmpty(),
+        localAlbum?.downloadPath.orEmpty()
+    )
+        .map(::extractDlsiteWorkNoFromCandidate)
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
+}
+
+internal fun shouldShowLocalDlsiteRecommendationsLoading(
+    hasRecommendationWorkNo: Boolean,
+    hasRecommendations: Boolean,
+    isLoadingRecommendations: Boolean,
+    hasLoadedRecommendations: Boolean
+): Boolean {
+    if (!hasRecommendationWorkNo || hasRecommendations) return false
+    return isLoadingRecommendations || !hasLoadedRecommendations
+}
+
+internal suspend fun fetchDlsiteRecommendationsSafely(
+    workNo: String,
+    fetch: suspend (String) -> DlsiteRecommendations
+): DlsiteRecommendations {
+    val normalized = DlsiteWorkNo.normalizeWorkNo(workNo, minimumDigits = 6)
+    if (normalized.isBlank()) return DlsiteRecommendations()
+    return try {
+        fetch(normalized)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        DlsiteRecommendations()
+    }
 }
 
 internal fun resolveAlbumResourceSource(

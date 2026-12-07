@@ -88,4 +88,33 @@ class SubtitleParserTest {
         assertEquals(2000L, parsed[1].startMs)
         assertEquals(3500L, parsed[1].endMs)
     }
+
+    @Test
+    fun parseBytes_decodesShiftJisJapaneseLrcWithoutMojibake() {
+        val text = "[00:01.00]おやすみなさい、ゆっくり眠ってね\n[00:05.00]耳かきを続けますよ"
+        val bytes = text.toByteArray(Charset.forName("Shift_JIS"))
+
+        val parsed = SubtitleParser.parseBytes("lrc", bytes)
+
+        assertEquals(2, parsed.size)
+        assertEquals("おやすみなさい、ゆっくり眠ってね", parsed[0].text)
+        assertEquals("耳かきを続けますよ", parsed[1].text)
+    }
+
+    @Test
+    fun parseVtt_stripsCueSettingsAfterEndTimestamp() {
+        val vtt = """
+            WEBVTT
+
+            00:00:01.250 --> 00:00:04.500 align:start position:0%
+            测试字幕
+        """.trimIndent()
+
+        val parsed = SubtitleParser.parseText("vtt", vtt)
+
+        assertEquals(1, parsed.size)
+        assertEquals(1250L, parsed[0].startMs)
+        assertEquals(4500L, parsed[0].endMs)
+        assertEquals("测试字幕", parsed[0].text)
+    }
 }

@@ -81,6 +81,7 @@ import com.asmr.player.data.remote.download.RelativeDownloadItem
 import com.asmr.player.data.remote.scraper.DLSiteScraper
 import com.asmr.player.data.remote.scraper.DlsiteRecommendedWork
 import com.asmr.player.data.remote.scraper.DlsiteRecommendations
+import com.asmr.player.data.remote.scraper.mergeDlsiteRecommendations
 import com.asmr.player.data.settings.SettingsRepository
 import com.asmr.player.domain.model.Album
 import com.asmr.player.domain.model.Track
@@ -232,6 +233,7 @@ class AlbumDetailViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private var dlsiteLoadToken: Int = 0
+    private var dlsiteRecommendationsLoadToken: Int = 0
     private var dlsiteTrialLoadToken: Int = 0
     private var asmrOneLoadToken: Int = 0
     private var lastAlbumKey: String? = null
@@ -239,6 +241,7 @@ class AlbumDetailViewModel @Inject constructor(
     private var initialIntroSettled: Boolean = false
     private var albumLoadJob: Job? = null
     private var dlsiteLoadJob: Job? = null
+    private var dlsiteRecommendationsLoadJob: Job? = null
     private var dlsiteRecommendationEnrichJob: Job? = null
     private var dlsiteTrialLoadJob: Job? = null
     private var asmrOneLoadJob: Job? = null
@@ -639,11 +642,14 @@ class AlbumDetailViewModel @Inject constructor(
 
     private fun cancelPendingOnlineJobs(resetLoadingState: Boolean) {
         dlsiteLoadToken++
+        dlsiteRecommendationsLoadToken++
         dlsiteTrialLoadToken++
         asmrOneLoadToken++
 
         dlsiteLoadJob?.cancel()
         dlsiteLoadJob = null
+        dlsiteRecommendationsLoadJob?.cancel()
+        dlsiteRecommendationsLoadJob = null
         dlsiteRecommendationEnrichJob?.cancel()
         dlsiteRecommendationEnrichJob = null
         dlsiteTrialLoadJob?.cancel()
@@ -663,6 +669,7 @@ class AlbumDetailViewModel @Inject constructor(
         _uiState.value = AlbumDetailUiState.Success(
             model = current.model.copy(
                 isLoadingDlsite = false,
+                isLoadingDlsiteRecommendations = false,
                 isLoadingDlsiteTrial = false,
                 isLoadingAsmrOne = false,
                 isLoadingDlsitePlay = false
@@ -854,6 +861,7 @@ class AlbumDetailViewModel @Inject constructor(
             similarWorksLoadToken++
             similarWorksLoadJob?.cancel()
             similarWorksLoadJob = null
+            similarWorksRequestFeatures = null
             _similarWorksState.value = AlbumDetailSimilarWorksState()
         }
         albumLoadJob?.cancel()
@@ -1189,10 +1197,29 @@ class AlbumDetailViewModel @Inject constructor(
         }
         lastMetadataLocale = locale
         dlsiteLoadJob?.cancel()
+        dlsiteRecommendationsLoadJob?.cancel()
         dlsiteRecommendationEnrichJob?.cancel()
         ++dlsiteLoadToken
+        ++dlsiteRecommendationsLoadToken
         if (AlbumWorkNo.isJapaneseAsmrOnlyWork(current.model.baseRjCode)) return
-        _uiState.value = current.copy(model = current.model.copy(hasLoadedInitialDlsiteContent = false, isLoadingDlsite = false))
+        if (isLocalLibraryDetail) {
+            _uiState.value = current.copy(
+                model = current.model.copy(
+                    hasLoadedDlsiteRecommendations = false,
+                    isLoadingDlsiteRecommendations = false
+                )
+            )
+            ensureDlsiteRecommendationsLoaded(force = true)
+            return
+        }
+        _uiState.value = current.copy(
+            model = current.model.copy(
+                hasLoadedInitialDlsiteContent = false,
+                isLoadingDlsite = false,
+                hasLoadedDlsiteRecommendations = false,
+                isLoadingDlsiteRecommendations = false
+            )
+        )
         ensureDlsiteLoaded()
     }
 
@@ -1223,13 +1250,90 @@ class AlbumDetailViewModel @Inject constructor(
         }
     }
 
+    fun ensureDlsiteRecommendationsLoaded(force: Boolean = false) {
+        val current = _uiState.value as? AlbumDetailUiState.Success ?: return
+        val model = current.model
+        if (!force && (model.hasLoadedDlsiteRecommendations || model.isLoadingDlsiteRecommendations || model.isLoadingDlsite)) {
+            return
+        }
+        val workno = resolveDlsiteRecommendationWorkNo(
+            routeRj = model.dlsiteWorkno.ifBlank { model.rjCode }.ifBlank { model.baseRjCode },
+            localAlbum = model.localAlbum
+        )
+        if (workno.isBlank()) {
+            if (!model.hasLoadedDlsiteRecommendations || model.isLoadingDlsiteRecommendations) {
+                _uiState.value = AlbumDetailUiState.Success(
+                    model = model.copy(
+                        isLoadingDlsiteRecommendations = false,
+                        hasLoadedDlsiteRecommendations = true
+                    )
+                )
+            }
+            return
+        }
+
+        dlsiteRecommendationsLoadJob?.cancel()
+        dlsiteRecommendationEnrichJob?.cancel()
+        val token = ++dlsiteRecommendationsLoadToken
+        val locale = metadataLocale()
+        lastMetadataLocale = locale
+        _uiState.value = AlbumDetailUiState.Success(
+            model = model.copy(
+                isLoadingDlsiteRecommendations = true,
+                hasLoadedDlsiteRecommendations = if (force) false else model.hasLoadedDlsiteRecommendations
+            )
+        )
+        dlsiteRecommendationsLoadJob = viewModelScope.launch {
+            try {
+                val recs = fetchDlsiteRecommendationsSafely(workno) { normalizedWorkNo ->
+                    dlsiteScraper.getRecommendations(normalizedWorkNo, locale = locale)
+                }
+                val updated = (_uiState.value as? AlbumDetailUiState.Success)?.model ?: return@launch
+                if (token != dlsiteRecommendationsLoadToken) return@launch
+                _uiState.value = AlbumDetailUiState.Success(
+                    model = updated.copy(
+                        dlsiteRecommendations = recs,
+                        isLoadingDlsiteRecommendations = false,
+                        hasLoadedDlsiteRecommendations = true
+                    )
+                )
+                if (recs.isNotEmpty()) {
+                    dlsiteRecommendationEnrichJob?.cancel()
+                    dlsiteRecommendationEnrichJob = viewModelScope.launch enrichLaunch@{
+                        if (token != dlsiteRecommendationsLoadToken) return@enrichLaunch
+                        val enriched = runCatching { enrichRecommendationsWithAsmrOne(recs) }
+                            .getOrNull() ?: return@enrichLaunch
+                        val updated2 = (_uiState.value as? AlbumDetailUiState.Success)?.model ?: return@enrichLaunch
+                        if (token != dlsiteRecommendationsLoadToken) return@enrichLaunch
+                        _uiState.value = AlbumDetailUiState.Success(
+                            model = updated2.copy(dlsiteRecommendations = enriched)
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val updated = (_uiState.value as? AlbumDetailUiState.Success)?.model ?: return@launch
+                if (token != dlsiteRecommendationsLoadToken) return@launch
+                _uiState.value = AlbumDetailUiState.Success(
+                    model = updated.copy(
+                        isLoadingDlsiteRecommendations = false,
+                        hasLoadedDlsiteRecommendations = true
+                    )
+                )
+            }
+        }
+    }
+
     fun ensureDlsiteLoaded() {
         val current = _uiState.value as? AlbumDetailUiState.Success ?: return
         if (current.model.hasLoadedInitialDlsiteContent) return
         if (current.model.isLoadingDlsite) return
         
         dlsiteLoadJob?.cancel()
+        dlsiteRecommendationsLoadJob?.cancel()
         dlsiteRecommendationEnrichJob?.cancel()
+        ++dlsiteRecommendationsLoadToken
         // 如果还没有拉取过多语言列表，先拉取一次
         val token = ++dlsiteLoadToken
         dlsiteLoadJob = viewModelScope.launch {
@@ -1336,40 +1440,8 @@ class AlbumDetailViewModel @Inject constructor(
                 val dlsiteInfo = dlsiteWorkInfo?.album
                 val dlsiteGalleryUrls = dlsiteWorkInfo?.galleryUrls.orEmpty()
                 
-                fun mergePreferNonBlank(
-                    primary: List<DlsiteRecommendedWork>,
-                    secondary: List<DlsiteRecommendedWork>
-                ): List<DlsiteRecommendedWork> {
-                    if (primary.isEmpty()) return secondary
-                    if (secondary.isEmpty()) return primary
-                    val secondaryById = secondary.associateBy { it.rjCode.trim().uppercase() }
-                    val merged = primary.map { p ->
-                        val s = secondaryById[p.rjCode.trim().uppercase()]
-                        if (s == null) {
-                            p
-                        } else {
-                            p.copy(
-                                title = p.title.ifBlank { s.title },
-                                coverUrl = p.coverUrl.ifBlank { s.coverUrl },
-                                ribbon = p.ribbon ?: s.ribbon
-                            )
-                        }
-                    }
-                    val existing = merged.mapTo(hashSetOf()) { it.rjCode.trim().uppercase() }
-                    val appended = secondary.filter { it.rjCode.trim().uppercase() !in existing }
-                    return (merged + appended).distinctBy { it.rjCode.trim().uppercase() }
-                }
-
                 val fallbackRecs = dlsiteWorkInfo?.recommendations ?: DlsiteRecommendations()
-                val circleWorks = mergePreferNonBlank(dlsiteRecommendations.circleWorks, fallbackRecs.circleWorks)
-                val sameVoiceWorks = mergePreferNonBlank(dlsiteRecommendations.sameVoiceWorks, fallbackRecs.sameVoiceWorks)
-                val alsoBoughtWorks = mergePreferNonBlank(dlsiteRecommendations.alsoBoughtWorks, fallbackRecs.alsoBoughtWorks)
-                
-                val dlsiteRecommendationsRaw = DlsiteRecommendations(
-                    circleWorks = circleWorks,
-                    sameVoiceWorks = sameVoiceWorks,
-                    alsoBoughtWorks = alsoBoughtWorks
-                )
+                val dlsiteRecommendationsRaw = mergeDlsiteRecommendations(dlsiteRecommendations, fallbackRecs)
                 val updated = (_uiState.value as? AlbumDetailUiState.Success)?.model ?: return@launch
                 if (token != dlsiteLoadToken) return@launch
                 val displayAlbum = mergeDetailHeaderAlbum(
@@ -1388,7 +1460,9 @@ class AlbumDetailViewModel @Inject constructor(
                         dlsiteTrialTracks = dlsiteTrialTracks,
                         dlsiteRecommendations = dlsiteRecommendationsRaw,
                         hasLoadedInitialDlsiteContent = true,
-                        isLoadingDlsite = false
+                        isLoadingDlsite = false,
+                        isLoadingDlsiteRecommendations = false,
+                        hasLoadedDlsiteRecommendations = true
                     )
                 )
 
@@ -1464,6 +1538,8 @@ class AlbumDetailViewModel @Inject constructor(
                 asmrOneTree = emptyList(),
                 dlsitePlayTree = emptyList(),
                 isLoadingDlsite = false,
+                isLoadingDlsiteRecommendations = false,
+                hasLoadedDlsiteRecommendations = false,
                 isLoadingDlsiteTrial = false,
                 isLoadingAsmrOne = false,
                 isLoadingDlsitePlay = false
@@ -2023,6 +2099,8 @@ class AlbumDetailViewModel @Inject constructor(
             resourceSource = resolveAlbumResourceSource(rj, selectedResourceSource, preferredResourceSource, localAlbum),
             dlsitePlayTree = emptyList(),
             isLoadingDlsite = false,
+            isLoadingDlsiteRecommendations = false,
+            hasLoadedDlsiteRecommendations = siteOnlyWork,
             isLoadingDlsiteTrial = false,
             isLoadingAsmrOne = false,
             isLoadingDlsitePlay = false

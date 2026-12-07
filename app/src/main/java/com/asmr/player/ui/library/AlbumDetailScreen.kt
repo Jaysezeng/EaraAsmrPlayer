@@ -419,6 +419,7 @@ internal fun shouldAnimateAlbumHeaderMetaReveal(
 
 internal data class AlbumDetailOnlineLoadPlan(
     val loadDlsite: Boolean = false,
+    val loadDlsiteRecommendations: Boolean = false,
     val loadAsmrOne: Boolean = false,
     val loadDlsitePlay: Boolean = false
 )
@@ -428,6 +429,7 @@ internal fun albumDetailOnlineLoadPlan(
     hasResolvedInitialDlsiteTarget: Boolean,
     isInitialRouteReady: Boolean,
     hasValidLocalRj: Boolean = false,
+    hasValidLocalDlsiteWorkNo: Boolean = false,
     hasResolvedAsmrOneContent: Boolean = false,
     hasAsmrOneTree: Boolean = false,
     hasDlsitePlayCredentials: Boolean = false
@@ -435,6 +437,7 @@ internal fun albumDetailOnlineLoadPlan(
     if (!isInitialRouteReady) return AlbumDetailOnlineLoadPlan()
     return when (selectedTab) {
         0 -> AlbumDetailOnlineLoadPlan(
+            loadDlsiteRecommendations = hasValidLocalDlsiteWorkNo,
             loadAsmrOne = hasValidLocalRj,
             loadDlsitePlay = hasValidLocalRj &&
                 hasResolvedAsmrOneContent &&
@@ -660,6 +663,22 @@ fun AlbumDetailScreen(
                         resolveAlbumDetailRj(model.baseRjCode, model.localAlbum)
                     }
                     val hasValidLocalRj = localActionRj.isNotBlank()
+                    val localRecommendationWorkNo = remember(
+                        model.baseRjCode,
+                        model.rjCode,
+                        model.localAlbum?.rjCode,
+                        model.localAlbum?.workId,
+                        model.localAlbum?.title,
+                        model.localAlbum?.path,
+                        model.localAlbum?.localPath,
+                        model.localAlbum?.downloadPath
+                    ) {
+                        resolveDlsiteRecommendationWorkNo(
+                            routeRj = model.baseRjCode.ifBlank { model.rjCode },
+                            localAlbum = model.localAlbum
+                        )
+                    }
+                    val hasLocalDlsiteWorkNo = localRecommendationWorkNo.isNotBlank()
                     val localOnlineSource = when {
                         asmrOneTree.isNotEmpty() -> OnlineDownloadSource.AsmrOne
                         hasDlsitePlayCredentials && model.dlsitePlayTree.isNotEmpty() -> OnlineDownloadSource.DlsitePlay
@@ -1155,11 +1174,13 @@ fun AlbumDetailScreen(
                                 model.rjCode,
                                 model.dlsiteWorkno,
                                 model.hasResolvedInitialDlsiteTarget,
+                                model.hasLoadedDlsiteRecommendations,
                                 model.hasResolvedAsmrOneContent,
                                 asmrOneTree.isNotEmpty(),
                                 hasDlsitePlayCredentials,
                                 dlsitePlayAuthSnapshot.fingerprint,
                                 localActionRj,
+                                localRecommendationWorkNo,
                                 isInitialRouteReady
                             ) {
                                 val loadPlan = albumDetailOnlineLoadPlan(
@@ -1167,12 +1188,16 @@ fun AlbumDetailScreen(
                                     hasResolvedInitialDlsiteTarget = model.hasResolvedInitialDlsiteTarget,
                                     isInitialRouteReady = isInitialRouteReady,
                                     hasValidLocalRj = hasValidLocalRj,
+                                    hasValidLocalDlsiteWorkNo = hasLocalDlsiteWorkNo,
                                     hasResolvedAsmrOneContent = model.hasResolvedAsmrOneContent,
                                     hasAsmrOneTree = asmrOneTree.isNotEmpty(),
                                     hasDlsitePlayCredentials = hasDlsitePlayCredentials
                                 )
                                 if (loadPlan.loadDlsite) {
                                     viewModel.ensureDlsiteLoaded()
+                                }
+                                if (loadPlan.loadDlsiteRecommendations) {
+                                    viewModel.ensureDlsiteRecommendationsLoaded()
                                 }
                                 if (loadPlan.loadAsmrOne) {
                                     viewModel.ensureAsmrOneLoaded()
@@ -1339,6 +1364,25 @@ fun AlbumDetailScreen(
                                                 onSubtitleGenerationError = viewModel.messageManager::showError,
                                                 onSubtitleGenerationUnavailable = viewModel.messageManager::showWarning,
                                                 onSubtitleGenerationQueued = viewModel.messageManager::showInfo,
+                                                showPortraitSimilarWorks = !useLandscapeArtworkTide && hasLocalDlsiteWorkNo,
+                                                portraitSimilarWorksContent = {
+                                                    AlbumDetailPortraitSimilarWorksRow(
+                                                        seedRjCode = localRecommendationWorkNo,
+                                                        seedMetadata = model.dlsiteInfo ?: local,
+                                                        isRouteReady = isInitialRouteReady,
+                                                        onOpenAlbumByRj = onOpenAlbumByRj,
+                                                        viewModel = viewModel
+                                                    )
+                                                },
+                                                showDlsiteRecommendations = hasLocalDlsiteWorkNo,
+                                                isLoadingDlsiteRecommendations = shouldShowLocalDlsiteRecommendationsLoading(
+                                                    hasRecommendationWorkNo = hasLocalDlsiteWorkNo,
+                                                    hasRecommendations = model.dlsiteRecommendations.isNotEmpty(),
+                                                    isLoadingRecommendations = model.isLoadingDlsiteRecommendations,
+                                                    hasLoadedRecommendations = model.hasLoadedDlsiteRecommendations
+                                                ),
+                                                dlsiteRecommendations = model.dlsiteRecommendations,
+                                                onOpenAlbumByRj = onOpenAlbumByRj,
                                                 onListStateAvailable = { landscapeActiveListState = it },
                                                 animateIntro = shouldPlayInitialAnimations
                                             )
@@ -1471,8 +1515,16 @@ fun AlbumDetailScreen(
 
                                 if (useLandscapeArtworkTide) {
                                     AlbumDetailLandscapeSimilarWorksPane(
-                                        seedRjCode = model.baseRjCode.ifBlank { model.rjCode },
-                                        seedMetadata = model.dlsiteInfo ?: model.displayAlbum,
+                                        seedRjCode = if (selectedTab == 0) {
+                                            localRecommendationWorkNo
+                                        } else {
+                                            model.baseRjCode.ifBlank { model.rjCode }
+                                        },
+                                        seedMetadata = if (selectedTab == 0) {
+                                            model.dlsiteInfo ?: model.localAlbum ?: model.displayAlbum
+                                        } else {
+                                            model.dlsiteInfo ?: model.displayAlbum
+                                        },
                                         isRouteReady = isInitialRouteReady,
                                         onOpenAlbumByRj = onOpenAlbumByRj,
                                         viewModel = viewModel,
@@ -2394,7 +2446,7 @@ private fun AlbumDetailLandscapeSimilarWorksPane(
         buildAlbumDetailRecommendationSeedFeatures(seedRjCode, seedMetadata)
     }
 
-    LaunchedEffect(seedRjCode, seedFeatures, isRouteReady, viewModel) {
+    LaunchedEffect(seedRjCode, seedFeatures, isRouteReady, state.hasLoaded, viewModel) {
         if (isRouteReady) {
             viewModel.ensureSimilarWorksLoaded(
                 seedRjCode = seedRjCode,
@@ -2515,7 +2567,7 @@ private fun AlbumDetailPortraitSimilarWorksRow(
         buildAlbumDetailRecommendationSeedFeatures(seedRjCode, seedMetadata)
     }
 
-    LaunchedEffect(seedRjCode, seedFeatures, isRouteReady, viewModel) {
+    LaunchedEffect(seedRjCode, seedFeatures, isRouteReady, state.hasLoaded, viewModel) {
         if (isRouteReady) {
             viewModel.ensureSimilarWorksLoaded(
                 seedRjCode = seedRjCode,

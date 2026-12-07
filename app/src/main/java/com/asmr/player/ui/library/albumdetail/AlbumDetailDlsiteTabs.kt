@@ -794,7 +794,7 @@ private fun DrawScope.drawTrialEmptyArtwork(
 }
 
 @Composable
-private fun DlsiteRecommendationsLoadingBlocks() {
+internal fun DlsiteRecommendationsLoadingBlocks() {
     val placeholders = remember { listOf(0, 1, 2) }
     Column(
         modifier = Modifier
@@ -940,7 +940,7 @@ private fun <T> Modifier.dlsiteContentFade(state: DlsiteContentFadeState<T>): Mo
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-private fun LazyItemScope.dlsiteAnimatedSectionModifier(
+internal fun LazyItemScope.dlsiteAnimatedSectionModifier(
     modifier: Modifier = Modifier,
     animateIntro: Boolean = true
 ): Modifier {

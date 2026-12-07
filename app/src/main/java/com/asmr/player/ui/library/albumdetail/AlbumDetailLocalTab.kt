@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import com.asmr.player.data.local.db.AppDatabaseProvider
+import com.asmr.player.data.remote.scraper.DlsiteRecommendedWork
+import com.asmr.player.data.remote.scraper.DlsiteRecommendations
 import com.asmr.player.domain.model.Album
 import com.asmr.player.domain.model.Track
 import com.asmr.player.playback.MediaItemFactory
@@ -67,6 +69,12 @@ internal fun AlbumLocalBreadcrumbTab(
     onSubtitleGenerationError: (String) -> Unit,
     onSubtitleGenerationUnavailable: (String) -> Unit,
     onSubtitleGenerationQueued: (String) -> Unit,
+    showPortraitSimilarWorks: Boolean = false,
+    portraitSimilarWorksContent: @Composable () -> Unit = {},
+    showDlsiteRecommendations: Boolean = false,
+    isLoadingDlsiteRecommendations: Boolean = false,
+    dlsiteRecommendations: DlsiteRecommendations = DlsiteRecommendations(),
+    onOpenAlbumByRj: (String, DlsiteRecommendedWork?) -> Unit = { _, _ -> },
     onListStateAvailable: (LazyListState?) -> Unit = {},
 ) {
     var locallyDeletedTrackIds by remember(stateKey) { mutableStateOf(emptySet<Long>()) }
@@ -138,11 +146,16 @@ internal fun AlbumLocalBreadcrumbTab(
     }
     val treeIndex by produceState<LocalTreeIndex?>(
         null,
+        album.id,
         allPaths,
         queueTracks,
         onlineSavedResources,
         treeRevision,
     ) {
+        if (album.id <= 0L && allPaths.isEmpty() && queueTracks.isEmpty() && onlineSavedResources.isEmpty()) {
+            value = LocalTreeIndex(LocalTreeNode(name = "", path = ""))
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             loadOrBuildLocalTreeIndex(
                 context = context,
@@ -431,6 +444,27 @@ internal fun AlbumLocalBreadcrumbTab(
                         )
                     }
                 )
+            }
+        }
+        if (showPortraitSimilarWorks) {
+            item(key = "local-portrait-similar-works:$stateKey") {
+                Box(modifier = dlsiteAnimatedSectionModifier(Modifier.fillMaxWidth(), animateIntro)) {
+                    portraitSimilarWorksContent()
+                }
+            }
+        }
+        if (showDlsiteRecommendations) {
+            item(key = "local-dlsite-recommendations:$stateKey") {
+                Box(modifier = dlsiteAnimatedSectionModifier(Modifier.fillMaxWidth(), animateIntro)) {
+                    if (isLoadingDlsiteRecommendations) {
+                        DlsiteRecommendationsLoadingBlocks()
+                    } else {
+                        DlsiteRecommendationsBlocks(
+                            recommendations = dlsiteRecommendations,
+                            onOpenAlbumByRj = onOpenAlbumByRj
+                        )
+                    }
+                }
             }
         }
     }

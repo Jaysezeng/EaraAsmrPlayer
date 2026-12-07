@@ -42,9 +42,57 @@ object SubtitleParser {
             return decodeStrict(bytes, bomCharset).orEmpty().removePrefix("\uFEFF")
         }
 
-        return decodeStrict(bytes, Charsets.UTF_8)
-            ?: decodeStrict(bytes, Charset.forName("GB18030"))
-            ?: bytes.toString(Charset.forName("GB18030"))
+        decodeStrict(bytes, Charsets.UTF_8)?.let { return it }
+
+        val candidates = listOf(
+            "GB18030",
+            "MS932",
+            "Shift_JIS",
+            "Big5"
+        ).mapNotNull { name ->
+            runCatching { Charset.forName(name) }.getOrNull()
+        }.mapNotNull { charset ->
+            decodeStrict(bytes, charset)?.let { decoded ->
+                decoded to scoreDecodedSubtitleText(decoded)
+            }
+        }
+
+        if (candidates.isNotEmpty()) {
+            return candidates.maxBy { it.second }.first
+        }
+
+        return bytes.toString(Charset.forName("GB18030"))
+    }
+
+    private fun scoreDecodedSubtitleText(text: String): Int {
+        var score = 0
+        var nonAsciiCount = 0
+        val sampleLimit = minOf(text.length, 4096)
+        for (i in 0 until sampleLimit) {
+            val ch = text[i]
+            val code = ch.code
+            if (code < 0x80) {
+                if (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+                    score -= 40
+                }
+                continue
+            }
+            nonAsciiCount += 1
+            when {
+                ch == '\uFFFD' -> score -= 120
+                code in 0x3040..0x309F -> score += 16 // Hiragana
+                code in 0x30A0..0x30FF -> score += 14 // Katakana
+                code in 0x3000..0x303F -> score += 10 // CJK punctuation (。、「」【】 etc.)
+                code in 0xFF01..0xFF5E -> score += 6  // Fullwidth ASCII punctuation
+                code in 0xFF61..0xFF9F -> score -= 18 // Halfwidth katakana (classic GB18030-as-Shift_JIS mojibake)
+                code in 0x4E00..0x9FFF -> score += 5  // CJK Unified Ideographs
+                code in 0x3400..0x4DBF -> score -= 12 // CJK Ext-A (very common Shift_JIS-as-GB18030 mojibake)
+                code in 0xE000..0xF8FF -> score -= 40 // Private Use Area
+                code in 0x0080..0x024F -> score -= 8  // Latin-1 supplement noise in CJK subtitles
+                else -> score -= 6
+            }
+        }
+        return if (nonAsciiCount == 0) 0 else score
     }
 
     fun parseText(extension: String, content: String): List<SubtitleEntry> {
@@ -175,8 +223,8 @@ object SubtitleParser {
             if (line.contains("-->")) {
                 val parts = line.split("-->")
                 if (parts.size >= 2) {
-                    val startMs = parseTimestampMs(parts[0].trim())
-                    val endMs = parseTimestampMs(parts[1].trim())
+                    val startMs = parseTimestampMs(parts[0].trim().substringBefore(' ').substringBefore('\t'))
+                    val endMs = parseTimestampMs(parts[1].trim().substringBefore(' ').substringBefore('\t'))
                     
                     val textLines = mutableListOf<String>()
                     i++
@@ -201,8 +249,8 @@ object SubtitleParser {
             if (line.contains("-->")) {
                 val parts = line.split("-->")
                 if (parts.size >= 2) {
-                    val startMs = parseTimestampMs(parts[0].trim().replace(",", "."))
-                    val endMs = parseTimestampMs(parts[1].trim().replace(",", "."))
+                    val startMs = parseTimestampMs(parts[0].trim().substringBefore(' ').substringBefore('\t').replace(",", "."))
+                    val endMs = parseTimestampMs(parts[1].trim().substringBefore(' ').substringBefore('\t').replace(",", "."))
                     
                     val textLines = mutableListOf<String>()
                     i++

@@ -108,6 +108,36 @@ class DownloadStorageGateway @Inject constructor(
         }
     }
 
+    fun hasPersistedReadPermission(treeUri: String): Boolean {
+        val uri = runCatching { Uri.parse(treeUri) }.getOrNull() ?: return false
+        return runCatching {
+            resolver.persistedUriPermissions.any { permission ->
+                permission.uri == uri && permission.isReadPermission
+            }
+        }.getOrDefault(false)
+    }
+
+    fun listChildren(parentReference: String): List<DownloadStorageEntry> {
+        if (parentReference.isBlank()) return emptyList()
+        if (!isDocumentReference(parentReference)) {
+            val dir = File(parentReference)
+            if (!dir.isDirectory) return emptyList()
+            return dir.listFiles().orEmpty().map { file ->
+                DownloadStorageEntry(
+                    reference = file.absolutePath,
+                    relativePath = file.name,
+                    displayName = file.name,
+                    mimeType = if (file.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "",
+                    sizeBytes = if (file.isFile) file.length().coerceAtLeast(0L) else 0L,
+                    isDirectory = file.isDirectory,
+                )
+            }
+        }
+        return runCatching {
+            queryChildren(normalizeDocumentReference(parentReference))
+        }.getOrDefault(emptyList())
+    }
+
     fun displayName(uri: Uri): String {
         val projection = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
         return runCatching {
@@ -326,26 +356,28 @@ class DownloadStorageGateway @Inject constructor(
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
         )
-        return resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            val result = mutableListOf<DownloadStorageEntry>()
-            while (cursor.moveToNext()) {
-                val childName = cursor.getString(nameIndex).orEmpty()
-                val mime = cursor.getString(mimeIndex).orEmpty()
-                result += DownloadStorageEntry(
-                    reference = DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idIndex)).toString(),
-                    relativePath = childName,
-                    displayName = childName,
-                    mimeType = mime,
-                    sizeBytes = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L,
-                    isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
-                )
-            }
-            result
-        }.orEmpty()
+        return runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val result = mutableListOf<DownloadStorageEntry>()
+                while (cursor.moveToNext()) {
+                    val childName = cursor.getString(nameIndex).orEmpty()
+                    val mime = cursor.getString(mimeIndex).orEmpty()
+                    result += DownloadStorageEntry(
+                        reference = DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idIndex)).toString(),
+                        relativePath = childName,
+                        displayName = childName,
+                        mimeType = mime,
+                        sizeBytes = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L,
+                        isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                    )
+                }
+                result
+            }.orEmpty()
+        }.getOrDefault(emptyList())
     }
 
     private fun documentIdentity(reference: String): Pair<String, String>? {
