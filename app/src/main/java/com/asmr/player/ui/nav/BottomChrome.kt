@@ -71,8 +71,8 @@ private val BottomNavBarHeightCompact = 64.dp
 private val BottomNavBarHeightLarge = 70.dp
 private val BottomChromeOverlayHeightCompactNoMini = 84.dp
 private val BottomChromeOverlayHeightLargeNoMini = 92.dp
-private val BottomChromeOverlayHeightCompactWithMini = 152.dp
-private val BottomChromeOverlayHeightLargeWithMini = 168.dp
+private val BottomChromeOverlayHeightCompactWithMini = 166.dp
+private val BottomChromeOverlayHeightLargeWithMini = 182.dp
 internal val BottomChromeMaxGroupWidthCompact = 560.dp
 internal val BottomChromeMaxGroupWidthLarge = 680.dp
 

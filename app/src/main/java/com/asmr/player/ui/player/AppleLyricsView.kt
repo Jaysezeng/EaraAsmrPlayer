@@ -14,11 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -141,14 +138,12 @@ internal fun lyricDisplayActiveIndex(activeIndex: Int, totalCount: Int): Int {
     return activeIndex.coerceIn(0, totalCount - 1)
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AppleLyricsView(
     lyrics: List<SubtitleEntry>,
     currentPosition: Long,
     onSeekTo: (Long) -> Unit,
     onOpenLyrics: () -> Unit = {},
-    onExitLyrics: (() -> Unit)? = null,
     onTimelinePlay: ((Long) -> Unit)? = null,
     showPlaybackTimeline: Boolean = false,
     colors: LyricReadableColors,
@@ -235,20 +230,7 @@ internal fun AppleLyricsView(
         }
     }
 
-    BoxWithConstraints(
-        modifier = modifier.then(
-            if (onExitLyrics != null) {
-                Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = effectiveInteractionEnabled,
-                    onClick = onExitLyrics
-                )
-            } else {
-                Modifier
-            }
-        )
-    ) {
+    BoxWithConstraints(modifier = modifier) {
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val estimatedViewportHeightPx = when (settings.displayAreaMode) {
             1, 2, 3 -> viewportHeightPx * 0.25f
@@ -623,34 +605,17 @@ internal fun AppleLyricsView(
                                     Modifier
                                 }
                             )
-                            .then(
-                                if (onExitLyrics != null) {
-                                    Modifier.combinedClickable(
-                                        enabled = effectiveInteractionEnabled,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = { onExitLyrics() },
-                                        onLongClick = {
-                                            pendingSmoothFocusIndex = if (activeIndex >= 0 && activeIndex != index) index else -1
-                                            autoFocusSuspended = false
-                                            pendingAnimatedRefocus = false
-                                            if (onTimelinePlay != null) {
-                                                onTimelinePlay(entry.startMs)
-                                            } else {
-                                                onSeekTo(entry.startMs)
-                                            }
-                                        }
-                                    )
+                            .clickable(enabled = effectiveInteractionEnabled) {
+                                pendingSmoothFocusIndex = if (activeIndex >= 0 && activeIndex != index) index else -1
+                                autoFocusSuspended = false
+                                pendingAnimatedRefocus = false
+                                if (onTimelinePlay != null) {
+                                    onTimelinePlay(entry.startMs)
                                 } else {
-                                    Modifier.clickable(enabled = effectiveInteractionEnabled) {
-                                        pendingSmoothFocusIndex = if (activeIndex >= 0 && activeIndex != index) index else -1
-                                        autoFocusSuspended = false
-                                        pendingAnimatedRefocus = false
-                                        onSeekTo(entry.startMs)
-                                        onOpenLyrics()
-                                    }
+                                    onSeekTo(entry.startMs)
                                 }
-                            )
+                                onOpenLyrics()
+                            }
                             .padding(horizontal = itemInnerHorizontalPadding, vertical = itemInnerVerticalPadding)
                     ) {
                         val shadowColor = remember(color) { lyricShadowColor(color) }

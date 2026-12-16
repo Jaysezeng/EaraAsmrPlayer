@@ -24,6 +24,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,16 +52,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -67,31 +72,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.MediaItem
 import com.asmr.player.ui.common.AsmrAsyncImage
 import com.asmr.player.ui.common.NoImageLoadingIndicator
 import com.asmr.player.ui.theme.AsmrTheme
+import com.asmr.player.util.Formatting
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
+
+internal const val MiniPlayerProgressScrubberTag = "miniPlayerProgressScrubber"
 
 enum class MiniPlayerDisplayMode {
     CoverOnly,
@@ -101,14 +115,7 @@ enum class MiniPlayerDisplayMode {
 private data class MiniPlayerProgress(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L
-) {
-    val fraction: Float
-        get() = if (durationMs > 0L) {
-            (positionMs.toDouble() / durationMs.toDouble()).toFloat().coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-}
+)
 
 private fun sameMiniPlayerMediaItem(old: MediaItem?, new: MediaItem?): Boolean {
     if (old === new) return true
@@ -158,16 +165,18 @@ fun MiniPlayer(
             flowOf(MiniPlayerProgress())
         }
     }.collectAsStateWithLifecycle(initialValue = MiniPlayerProgress())
+    val resolvedDurationMs by viewModel.resolvedDurationMs.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
     val item = currentItemState ?: return
     val metadata = item.mediaMetadata
     val colorScheme = AsmrTheme.colorScheme
     val currentMediaId = item.mediaId
     val resolvedCompactScale = compactScale.coerceIn(0.72f, 1f)
-    val barHeight = (if (largeLayout) 64.dp else 56.dp) * resolvedCompactScale
-    val coverSize = (if (largeLayout) 60.dp else 52.dp) * resolvedCompactScale
-    val coverInset = 2.dp * resolvedCompactScale
-    val expandedEndCornerRadius = (if (largeLayout) 26.dp else 22.dp) * resolvedCompactScale
+    val barHeight = (if (largeLayout) 78.dp else 70.dp) * resolvedCompactScale
+    val topRowHeight = (if (largeLayout) 54.dp else 48.dp) * resolvedCompactScale
+    val coverSize = (if (largeLayout) 46.dp else 40.dp) * resolvedCompactScale
+    val coverHorizontalInset = (if (largeLayout) 10.dp else 8.dp) * resolvedCompactScale
+    val expandedCornerRadius = (if (largeLayout) 22.dp else 18.dp) * resolvedCompactScale
     val miniPlayerBorderColor = if (colorScheme.isDark) {
         Color.White.copy(alpha = 0.14f)
     } else {
@@ -191,11 +200,49 @@ fun MiniPlayer(
     var optimisticIsPlaying by remember { mutableStateOf<Boolean?>(null) }
     var stableMediaId by remember { mutableStateOf(currentMediaId) }
     val isPlayingEffective = optimisticIsPlaying ?: playWhenReady
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
+
+    val effectiveDurationMs = when {
+        progressState.value.durationMs > 0L && resolvedDurationMs > 0L ->
+            maxOf(progressState.value.durationMs, resolvedDurationMs)
+        progressState.value.durationMs > 0L -> progressState.value.durationMs
+        else -> resolvedDurationMs
+    }
+    val playerPositionMs = progressState.value.positionMs.coerceAtLeast(0L)
 
     LaunchedEffect(currentMediaId) {
         if (currentMediaId != stableMediaId) {
             stableMediaId = currentMediaId
             optimisticIsPlaying = null
+            if (isScrubbing) {
+                isScrubbing = false
+                viewModel.setUserScrubbing(false)
+            }
+            pendingSeekTargetMs = null
+        }
+    }
+
+    LaunchedEffect(pendingSeekTargetMs, playerPositionMs) {
+        val target = pendingSeekTargetMs ?: return@LaunchedEffect
+        if (abs(playerPositionMs - target) <= 1_200L) {
+            pendingSeekTargetMs = null
+        }
+    }
+
+    LaunchedEffect(pendingSeekTargetMs) {
+        if (pendingSeekTargetMs != null) {
+            delay(650L)
+            pendingSeekTargetMs = null
+        }
+    }
+
+    DisposableEffect(viewModel) {
+        onDispose {
+            if (isScrubbing) {
+                viewModel.setUserScrubbing(false)
+            }
         }
     }
 
@@ -204,6 +251,14 @@ fun MiniPlayer(
             delay(1_500)
             optimisticIsPlaying = null
         }
+    }
+
+    val displayPositionMs = when {
+        isScrubbing -> scrubPositionMs
+        pendingSeekTargetMs != null -> pendingSeekTargetMs ?: playerPositionMs
+        else -> playerPositionMs
+    }.let { raw ->
+        if (effectiveDurationMs > 0L) raw.coerceIn(0L, effectiveDurationMs) else raw.coerceAtLeast(0L)
     }
 
     AnimatedContent(
@@ -248,13 +303,7 @@ fun MiniPlayer(
                     val favoriteIconSize = (if (largeLayout) 19.dp else 17.dp) * resolvedCompactScale
                     val playbackIconSize = (if (largeLayout) 22.dp else 20.dp) * resolvedCompactScale
                     val queueIconSize = (if (largeLayout) 20.dp else 18.dp) * resolvedCompactScale
-                    val progressHeight = (if (largeLayout) 3.dp else 2.dp) * resolvedCompactScale
-                    val expandedShape = RoundedCornerShape(
-                        topStart = coverSize / 2,
-                        bottomStart = coverSize / 2,
-                        topEnd = expandedEndCornerRadius,
-                        bottomEnd = expandedEndCornerRadius
-                    )
+                    val expandedShape = RoundedCornerShape(expandedCornerRadius)
                     val expandedContainerColor = lerp(
                         colorScheme.surface,
                         colorScheme.primarySoft,
@@ -308,27 +357,34 @@ fun MiniPlayer(
                                 .matchParentSize()
                                 .background(expandedContainerColor, expandedShape)
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(barHeight - progressHeight),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(0.dp)
-                        ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(topRowHeight),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .padding(start = coverInset, top = coverInset)
+                                        .padding(start = coverHorizontalInset)
                                         .size(coverSize)
                                         .clip(CircleShape)
                                         .background(colorScheme.surfaceVariant)
-                                        .clickable { if (allowCollapse) onDisplayModeChange(MiniPlayerDisplayMode.CoverOnly) else onOpenNowPlaying() },
+                                        .clickable {
+                                            if (allowCollapse) {
+                                                onDisplayModeChange(MiniPlayerDisplayMode.CoverOnly)
+                                            } else {
+                                                onOpenNowPlaying()
+                                            }
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     AsmrAsyncImage(
                                         model = metadata.artworkUri,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        placeholderCornerRadius = (52 * resolvedCompactScale).roundToInt(),
+                                        placeholderCornerRadius = (46 * resolvedCompactScale).roundToInt(),
                                         loading = NoImageLoadingIndicator,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -337,6 +393,7 @@ fun MiniPlayer(
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .fillMaxHeight()
                                         .padding(
                                             start = (if (largeLayout) 12.dp else 10.dp) * resolvedCompactScale,
                                             end = 8.dp * resolvedCompactScale
@@ -384,12 +441,12 @@ fun MiniPlayer(
                                         modifier = Modifier.size(controlsButtonSize)
                                     ) {
                                         Icon(
-                                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = null,
-                                        tint = if (isFavorite) Color.Red else colorScheme.onSurface.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(favoriteIconSize)
-                                    )
-                                }
+                                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = null,
+                                            tint = if (isFavorite) Color.Red else colorScheme.onSurface.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(favoriteIconSize)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = {
                                             val shouldPlay = nextPlaybackRequest(
@@ -402,90 +459,64 @@ fun MiniPlayer(
                                         modifier = Modifier.size(controlsButtonSize)
                                     ) {
                                         Icon(
-                                        imageVector = if (isPlayingEffective) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = colorScheme.primary,
-                                        modifier = Modifier.size(playbackIconSize)
-                                    )
-                                }
+                                            imageVector = if (isPlayingEffective) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(playbackIconSize)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = onOpenQueue,
                                         modifier = Modifier.size(controlsButtonSize)
                                     ) {
                                         Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                        contentDescription = null,
-                                        tint = colorScheme.onSurface,
-                                        modifier = Modifier.size(queueIconSize)
-                                    )
-                                }
-                        }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(progressHeight)
-                                .semantics(mergeDescendants = true) {
-                                    progressBarRangeInfo = ProgressBarRangeInfo(
-                                        current = progressState.value.fraction,
-                                        range = 0f..1f
-                                    )
-                                }
-                                .drawWithCache {
-                                    val fullBarHeightPx = barHeight.toPx()
-                                    val clipTranslationY = fullBarHeightPx - size.height
-                                    val fullShapePath = when (
-                                        val outline = expandedShape.createOutline(
-                                            size = Size(size.width, fullBarHeightPx),
-                                            layoutDirection = layoutDirection,
-                                            density = this
+                                            imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                            contentDescription = null,
+                                            tint = colorScheme.onSurface,
+                                            modifier = Modifier.size(queueIconSize)
                                         )
-                                    ) {
-                                        is Outline.Rectangle -> null
-                                        is Outline.Rounded -> Path().apply {
-                                            addRoundRect(outline.roundRect)
-                                            translate(Offset(0f, -clipTranslationY))
-                                        }
-                                        is Outline.Generic -> Path().apply {
-                                            addPath(outline.path, Offset(0f, -clipTranslationY))
-                                        }
-                                    }
-                                    val progressTrackPath = fullShapePath?.let { shapePath ->
-                                        val progressBoundsPath = Path().apply {
-                                            addRect(Rect(0f, 0f, size.width, size.height))
-                                        }
-                                        Path().apply {
-                                            op(shapePath, progressBoundsPath, PathOperation.Intersect)
-                                        }
-                                    }
-                                    onDrawBehind {
-                                        val trackPath = progressTrackPath ?: return@onDrawBehind
-                                        drawPath(
-                                            path = trackPath,
-                                            color = colorScheme.primary.copy(alpha = 0.1f)
-                                        )
-                                        val fraction = progressState.value.fraction
-                                        val activeLeft: Float
-                                        val activeRight: Float
-                                        if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) {
-                                            activeLeft = 0f
-                                            activeRight = size.width * fraction
-                                        } else {
-                                            activeLeft = size.width * (1f - fraction)
-                                            activeRight = size.width
-                                        }
-                                        if (activeRight > activeLeft) {
-                                            clipRect(left = activeLeft, right = activeRight) {
-                                                this@onDrawBehind.drawPath(
-                                                    path = trackPath,
-                                                    color = colorScheme.primary
-                                                )
-                                            }
-                                        }
                                     }
                                 }
-                        )
+                            }
+
+                            MiniPlayerProgressScrubber(
+                                positionMs = displayPositionMs,
+                                durationMs = effectiveDurationMs,
+                                isScrubbing = isScrubbing,
+                                activeColor = colorScheme.primary,
+                                inactiveColor = colorScheme.primary.copy(alpha = 0.16f),
+                                timeColor = colorScheme.textSecondary,
+                                scrubbingTimeColor = colorScheme.primary,
+                                onScrubStart = { targetMs ->
+                                    isScrubbing = true
+                                    scrubPositionMs = targetMs
+                                    pendingSeekTargetMs = null
+                                    viewModel.setUserScrubbing(true)
+                                },
+                                onScrubChange = { targetMs ->
+                                    scrubPositionMs = targetMs
+                                },
+                                onScrubEnd = { targetMs ->
+                                    isScrubbing = false
+                                    scrubPositionMs = targetMs
+                                    pendingSeekTargetMs = targetMs
+                                    viewModel.setUserScrubbing(false)
+                                    viewModel.seekTo(targetMs)
+                                },
+                                onScrubCancel = {
+                                    isScrubbing = false
+                                    viewModel.setUserScrubbing(false)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(
+                                        start = (if (largeLayout) 14.dp else 12.dp) * resolvedCompactScale,
+                                        end = (if (largeLayout) 14.dp else 12.dp) * resolvedCompactScale,
+                                        bottom = 3.dp * resolvedCompactScale
+                                    )
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -499,6 +530,172 @@ fun MiniPlayer(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun MiniPlayerProgressScrubber(
+    positionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    timeColor: Color,
+    scrubbingTimeColor: Color,
+    onScrubStart: (Long) -> Unit,
+    onScrubChange: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeDurationMs = durationMs.coerceAtLeast(0L)
+    val safePositionMs = if (safeDurationMs > 0L) positionMs.coerceIn(0L, safeDurationMs) else 0L
+    val fraction = if (safeDurationMs > 0L) {
+        (safePositionMs.toDouble() / safeDurationMs.toDouble()).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val canScrub = safeDurationMs > 0L
+    val layoutDirection = LocalLayoutDirection.current
+    val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrubChange by rememberUpdatedState(onScrubChange)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = Formatting.formatTrackTime(safePositionMs),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = if (isScrubbing) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = if (isScrubbing) scrubbingTimeColor else timeColor,
+            maxLines = 1
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .testTag(MiniPlayerProgressScrubberTag)
+                .semantics(mergeDescendants = true) {
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = fraction,
+                        range = 0f..1f
+                    )
+                }
+                .pointerInput(canScrub, safeDurationMs, layoutDirection) {
+                    if (!canScrub) return@pointerInput
+                    fun xToTargetMs(xPx: Float): Long {
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val rawFraction = (xPx / width).coerceIn(0f, 1f)
+                        val resolvedFraction = if (layoutDirection == LayoutDirection.Rtl) {
+                            1f - rawFraction
+                        } else {
+                            rawFraction
+                        }
+                        return (resolvedFraction.toDouble() * safeDurationMs.toDouble())
+                            .roundToLong()
+                            .coerceIn(0L, safeDurationMs)
+                    }
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        var currentTargetMs = xToTargetMs(down.position.x)
+                        latestOnScrubStart(currentTargetMs)
+                        var committed = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    break
+                                }
+                                if (change.positionChanged()) {
+                                    currentTargetMs = xToTargetMs(change.position.x)
+                                    latestOnScrubChange(currentTargetMs)
+                                    change.consume()
+                                }
+                                if (!change.pressed) {
+                                    currentTargetMs = xToTargetMs(change.position.x)
+                                    change.consume()
+                                    committed = true
+                                    latestOnScrubEnd(currentTargetMs)
+                                    break
+                                }
+                            }
+                        } finally {
+                            if (!committed) {
+                                latestOnScrubCancel()
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val trackHeightPx = (if (isScrubbing) 4.dp else 3.dp).toPx()
+                val thumbRadiusPx = (if (isScrubbing) 5.5.dp else 4.dp).toPx()
+                val centerY = size.height / 2f
+                val trackTop = centerY - trackHeightPx / 2f
+                val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+
+                drawRoundRect(
+                    color = inactiveColor,
+                    topLeft = Offset(0f, trackTop),
+                    size = Size(size.width, trackHeightPx),
+                    cornerRadius = corner
+                )
+
+                val thumbX = if (layoutDirection == LayoutDirection.Ltr) {
+                    (size.width * fraction).coerceIn(thumbRadiusPx, (size.width - thumbRadiusPx).coerceAtLeast(thumbRadiusPx))
+                } else {
+                    (size.width * (1f - fraction)).coerceIn(thumbRadiusPx, (size.width - thumbRadiusPx).coerceAtLeast(thumbRadiusPx))
+                }
+
+                val activeLeft = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width * (1f - fraction)
+                val activeWidth = (size.width * fraction).coerceAtLeast(0f)
+                if (activeWidth > 0f) {
+                    drawRoundRect(
+                        color = activeColor,
+                        topLeft = Offset(activeLeft, trackTop),
+                        size = Size(activeWidth, trackHeightPx),
+                        cornerRadius = corner
+                    )
+                }
+
+                if (canScrub) {
+                    if (isScrubbing) {
+                        drawCircle(
+                            color = activeColor.copy(alpha = 0.22f),
+                            radius = thumbRadiusPx + 3.5.dp.toPx(),
+                            center = Offset(thumbX, centerY)
+                        )
+                    }
+                    drawCircle(
+                        color = activeColor,
+                        radius = thumbRadiusPx,
+                        center = Offset(thumbX, centerY)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = if (safeDurationMs > 0L) Formatting.formatTrackTime(safeDurationMs) else "--:--",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 12.sp
+            ),
+            color = timeColor,
+            maxLines = 1
+        )
     }
 }
 

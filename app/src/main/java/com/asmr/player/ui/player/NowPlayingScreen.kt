@@ -2505,7 +2505,6 @@ internal fun NowPlayingScreen(
                                     viewModel.play()
                                 },
                                 onAddLyrics = openManualLyricsAction,
-                                onExitLyrics = exitLyricsToPlayer,
                                 transparentTimelineControls = true,
                                 contentKey = lyricsState.contentKey,
                                 contentVisible = !lyricsState.isLoading,

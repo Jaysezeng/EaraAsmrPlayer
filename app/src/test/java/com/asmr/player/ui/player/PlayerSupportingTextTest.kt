@@ -9,9 +9,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.asmr.player.data.settings.LyricsPageSettings
@@ -23,6 +27,7 @@ import com.asmr.player.ui.theme.LocalAsmrColorScheme
 import com.asmr.player.ui.theme.ThemeMode
 import com.asmr.player.util.SubtitleEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,9 +110,9 @@ class PlayerSupportingTextTest {
     }
 
     @Test
-    fun lyricsSurface_clickOnLyricLineExitsLyricsInsteadOfSeeking() {
-        var exitCount = 0
-        var seekCount = 0
+    fun lyricsSurface_singleClickOnLyricLineDirectlySeeksAndPlays() {
+        var timelinePlayTarget: Long? = null
+        var seekTarget: Long? = null
         compose.setContent {
             PlayerTextTheme(surfaceCases.first()) {
                 val colors = rememberLyricReadableColors(accentColor = AsmrTheme.colorScheme.primary)
@@ -122,21 +127,20 @@ class PlayerSupportingTextTest {
                         lyricColors = colors,
                         spectrumColor = Color.Magenta,
                         lyricsPageSettings = LyricsPageSettings(),
-                        onSeekTo = { seekCount++ },
-                        onExitLyrics = { exitCount++ },
+                        onSeekTo = { seekTarget = it },
+                        onTimelinePlay = { timelinePlayTarget = it },
                     )
                 }
             }
         }
 
-        compose.onNodeWithText("第一句测试歌词").performClick()
-        assertEquals("点击歌词应退出歌词页返回封面", 1, exitCount)
-        assertEquals("单点歌词退出时不应触发直接跳转", 0, seekCount)
+        compose.onNodeWithText("第二句测试歌词").performClick()
+        assertEquals("单点某行字幕应直接跳转并播放到该行起始时间", 5_000L, timelinePlayTarget)
+        assertEquals(null, seekTarget)
     }
 
     @Test
-    fun emptyLyricsSurface_clickBackgroundExitsWhileAddButtonAddsLyrics() {
-        var exitCount = 0
+    fun emptyLyricsSurface_addButtonAddsLyrics() {
         var addCount = 0
         compose.setContent {
             PlayerTextTheme(surfaceCases.first()) {
@@ -151,7 +155,6 @@ class PlayerSupportingTextTest {
                         lyricsPageSettings = LyricsPageSettings(),
                         onSeekTo = {},
                         onAddLyrics = { addCount++ },
-                        onExitLyrics = { exitCount++ },
                     )
                 }
             }
@@ -159,11 +162,95 @@ class PlayerSupportingTextTest {
 
         compose.onNodeWithText("添加歌词").performClick()
         assertEquals("点击添加歌词按钮应触发添加回调", 1, addCount)
-        assertEquals("点击添加歌词按钮不应退出歌词页", 0, exitCount)
+    }
 
-        compose.onNodeWithText("暂无歌词", useUnmergedTree = true).performClick()
-        assertEquals("点击无歌词区域应退出歌词页", 1, exitCount)
-        assertEquals("点击无歌词区域不应误触添加歌词按钮", 1, addCount)
+    @Test
+    fun miniPlayerProgressScrubber_tapAndDragSeekToTargetPosition() {
+        val currentPositionMs = mutableStateOf(10_000L)
+        val scrubbing = mutableStateOf(false)
+        var lastStartMs: Long? = null
+        var lastChangeMs: Long? = null
+        var lastEndMs: Long? = null
+
+        compose.setContent {
+            AsmrPlayerTheme {
+                MiniPlayerProgressScrubber(
+                    positionMs = currentPositionMs.value,
+                    durationMs = 100_000L,
+                    isScrubbing = scrubbing.value,
+                    activeColor = AsmrTheme.colorScheme.primary,
+                    inactiveColor = AsmrTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    timeColor = AsmrTheme.colorScheme.textSecondary,
+                    scrubbingTimeColor = AsmrTheme.colorScheme.primary,
+                    onScrubStart = {
+                        scrubbing.value = true
+                        currentPositionMs.value = it
+                        lastStartMs = it
+                    },
+                    onScrubChange = {
+                        currentPositionMs.value = it
+                        lastChangeMs = it
+                    },
+                    onScrubEnd = {
+                        scrubbing.value = false
+                        currentPositionMs.value = it
+                        lastEndMs = it
+                    },
+                    onScrubCancel = { scrubbing.value = false },
+                    modifier = Modifier.fillMaxWidth().height(24.dp)
+                )
+            }
+        }
+
+        compose.onNodeWithText("00:10").assertIsDisplayed()
+        compose.onNodeWithText("01:40").assertIsDisplayed()
+
+        // Drag from ~25% to ~75% of the scrubber track
+        compose.onNodeWithTag(MiniPlayerProgressScrubberTag).performTouchInput {
+            down(Offset(width * 0.25f, centerY))
+            moveTo(Offset(width * 0.75f, centerY))
+            up()
+        }
+
+        compose.runOnIdle {
+            assertTrue("按下起点应接近 25s，实际=$lastStartMs", (lastStartMs ?: -1L) in 22_000L..28_000L)
+            assertTrue("拖动位置应接近 75s，实际=$lastChangeMs", (lastChangeMs ?: -1L) in 72_000L..78_000L)
+            assertTrue("松手提交位置应接近 75s，实际=$lastEndMs", (lastEndMs ?: -1L) in 72_000L..78_000L)
+            assertEquals(false, scrubbing.value)
+        }
+        compose.onNodeWithText("01:15").assertIsDisplayed()
+    }
+
+    @Test
+    fun miniPlayerProgressScrubber_ignoresTouchWhenDurationUnknown() {
+        var seekCalls = 0
+        compose.setContent {
+            AsmrPlayerTheme {
+                MiniPlayerProgressScrubber(
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    isScrubbing = false,
+                    activeColor = AsmrTheme.colorScheme.primary,
+                    inactiveColor = AsmrTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    timeColor = AsmrTheme.colorScheme.textSecondary,
+                    scrubbingTimeColor = AsmrTheme.colorScheme.primary,
+                    onScrubStart = { seekCalls++ },
+                    onScrubChange = { seekCalls++ },
+                    onScrubEnd = { seekCalls++ },
+                    onScrubCancel = {},
+                    modifier = Modifier.fillMaxWidth().height(24.dp)
+                )
+            }
+        }
+
+        compose.onNodeWithText("--:--").assertIsDisplayed()
+        compose.onNodeWithTag(MiniPlayerProgressScrubberTag).performTouchInput {
+            down(center)
+            up()
+        }
+        compose.runOnIdle {
+            assertEquals("未知时长时不应触发进度跳转", 0, seekCalls)
+        }
     }
 
     private fun assertTextColor(text: String, expected: Color) {
