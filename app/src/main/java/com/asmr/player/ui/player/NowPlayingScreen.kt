@@ -1122,6 +1122,7 @@ internal fun NowPlayingScreen(
     onShowQueue: () -> Unit,
     onShowSleepTimer: () -> Unit,
     onOpenPlaylistPicker: (MediaItem) -> Unit,
+    onOpenAlbumDetail: ((NowPlayingAlbumTarget) -> Unit)? = null,
     viewModel: PlayerViewModel,
     playerBackgroundMode: PlayerBackgroundMode,
     coverBackgroundEnabled: Boolean,
@@ -1151,6 +1152,7 @@ internal fun NowPlayingScreen(
     }.collectAsStateWithLifecycle(initialValue = PlaybackSnapshot().toStaticPlayback())
     val playback = staticPlayback.toSnapshot(positionMs = 0L)
     val resolvedDurationMs by viewModel.resolvedDurationMs.collectAsStateWithLifecycle()
+    val currentAlbumTarget by viewModel.currentAlbumTarget.collectAsStateWithLifecycle()
     val sliceUiState by viewModel.sliceUiState.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
     val listenTogetherUiState by viewModel.listenTogetherUiState.collectAsStateWithLifecycle()
@@ -1578,6 +1580,11 @@ internal fun NowPlayingScreen(
                 onNavigateUp = handleNavigateUp,
                 onShowSleepTimer = onShowSleepTimer,
                 onShowQueue = onShowQueue,
+                onOpenAlbumDetail = if (onOpenAlbumDetail != null && currentAlbumTarget != null) {
+                    { currentAlbumTarget?.let(onOpenAlbumDetail) }
+                } else {
+                    null
+                },
                 onManualBindLyrics = if (surfaceMode == NowPlayingSurfaceMode.LYRICS) openManualLyricsAction else null,
                 navigationEnabled = !pendingRouteExit,
                 showTitle = showSharedHeaderTitle,

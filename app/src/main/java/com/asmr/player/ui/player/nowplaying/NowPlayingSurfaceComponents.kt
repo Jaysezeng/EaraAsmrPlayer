@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -47,6 +48,8 @@ import com.asmr.player.util.SubtitleEntry
 import kotlin.math.roundToInt
 
 
+internal const val NowPlayingOpenAlbumDetailTag = "nowPlayingOpenAlbumDetail"
+
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 internal fun PlayerSurfaceHeader(
@@ -55,6 +58,7 @@ internal fun PlayerSurfaceHeader(
     onNavigateUp: () -> Unit,
     onShowSleepTimer: () -> Unit,
     onShowQueue: () -> Unit,
+    onOpenAlbumDetail: (() -> Unit)? = null,
     onManualBindLyrics: (() -> Unit)? = null,
     navigationEnabled: Boolean,
     showTitle: Boolean = true,
@@ -104,6 +108,51 @@ internal fun PlayerSurfaceHeader(
             Spacer(modifier = Modifier.weight(1f))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onOpenAlbumDetail != null) {
+                if (showTitle) {
+                    IconButton(
+                        onClick = onOpenAlbumDetail,
+                        enabled = navigationEnabled,
+                        modifier = Modifier.testTag(NowPlayingOpenAlbumDetailTag)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "作品详情",
+                            modifier = Modifier.size(if (isLandscape) 20.dp else 22.dp),
+                            tint = colorScheme.onSurface
+                        )
+                    }
+                } else {
+                    Surface(
+                        onClick = onOpenAlbumDetail,
+                        enabled = navigationEnabled,
+                        shape = RoundedCornerShape(16.dp),
+                        color = colorScheme.onSurface.copy(alpha = if (colorScheme.isDark) 0.14f else 0.08f),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .testTag(NowPlayingOpenAlbumDetailTag)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "作品详情",
+                                modifier = Modifier.size(if (isLandscape) 15.dp else 16.dp),
+                                tint = colorScheme.onSurface
+                            )
+                            Text(
+                                text = "作品详情",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
             if (onManualBindLyrics != null) {
                 IconButton(onClick = onManualBindLyrics) {
                     Icon(

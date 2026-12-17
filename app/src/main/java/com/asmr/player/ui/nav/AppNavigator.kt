@@ -97,10 +97,21 @@ class AppNavigator(
         }
     }
 
-    fun openAlbumDetailByRjStacked(rj: String) {
+    fun openAlbumDetailByIdStacked(albumId: Long) {
+        if (albumId <= 0L) return
+        val route = "album_detail/$albumId"
+        scheduleAlbumDetailNavigation {
+            navController.navigate(route) {
+                launchSingleTop = false
+                restoreState = false
+            }
+        }
+    }
+
+    fun openAlbumDetailByRjStacked(rj: String, resourceSource: String? = null) {
         val normalized = rj.trim().uppercase()
         if (normalized.isBlank()) return
-        val route = Routes.albumDetailByRj(normalized)
+        val route = Routes.albumDetailByRj(normalized, resourceSource = resourceSource)
         scheduleAlbumDetailNavigation {
             navController.navigate(route) {
                 launchSingleTop = false

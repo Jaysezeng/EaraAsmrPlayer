@@ -90,8 +90,8 @@ android {
         applicationId = "com.asmr.player.custom"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10212
-        versionName = "1.2.5.1-custom.6"
+        versionCode = 10213
+        versionName = "1.2.5.1-custom.7"
         buildConfigField("String", "UPDATE_REPO_OWNER", "\"eValDoll\"")
         buildConfigField("String", "UPDATE_REPO_NAME", "\"EaraAsmrPlayer\"")
         buildConfigField("String", "LISTEN_TOGETHER_BASE_URL", "\"$listenTogetherBaseUrl\"")

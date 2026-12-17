@@ -8,8 +8,10 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import com.asmr.player.data.lyrics.EXTRA_ALBUM_WORK_ID
 import com.asmr.player.data.lyrics.ManualLyricsSourceRepository
 import com.asmr.player.data.lyrics.lyricsTargetContextFromMediaItem
+import com.asmr.player.util.AlbumWorkNo
 import com.asmr.player.playback.PlaybackSnapshot
 import com.asmr.player.playback.MediaItemFactory
 import com.asmr.player.playback.PlayerConnection
@@ -90,6 +92,56 @@ private data class PlaylistPlaybackTarget(
     val playWhenReady: Boolean,
 )
 
+data class NowPlayingAlbumTarget(
+    val albumId: Long = 0L,
+    val rjCode: String = "",
+    val title: String = "",
+    val artworkUri: String = ""
+) {
+    val isValid: Boolean
+        get() = albumId > 0L || rjCode.isNotBlank()
+}
+
+internal fun extractNowPlayingAlbumTarget(
+    item: MediaItem?,
+    fallbackAlbumId: Long = 0L
+): NowPlayingAlbumTarget? {
+    item ?: return null
+    val metadata = item.mediaMetadata
+    val extras = metadata.extras
+    val albumId = (extras?.getLong("album_id") ?: 0L).takeIf { it > 0L }
+        ?: fallbackAlbumId.takeIf { it > 0L }
+        ?: 0L
+    val albumTitle = metadata.albumTitle?.toString().orEmpty().trim()
+    val trackTitle = metadata.title?.toString().orEmpty().trim()
+    val artworkUri = metadata.artworkUri?.toString().orEmpty().trim()
+
+    val rjCandidates = listOfNotNull(
+        extras?.getString("rj_code"),
+        extras?.getString(EXTRA_ALBUM_WORK_ID),
+        albumTitle,
+        item.mediaId,
+        item.localConfiguration?.uri?.toString()
+    )
+    val resolvedRj = rjCandidates.asSequence()
+        .mapNotNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return@mapNotNull null
+            AlbumWorkNo.normalizeWorkNo(trimmed, minimumDigits = 6)
+                .ifBlank { AlbumWorkNo.extractWorkNo(trimmed) }
+                .takeIf { it.isNotBlank() }
+        }
+        .firstOrNull()
+        .orEmpty()
+
+    return NowPlayingAlbumTarget(
+        albumId = albumId,
+        rjCode = resolvedRj,
+        title = albumTitle.ifBlank { trackTitle },
+        artworkUri = artworkUri
+    ).takeIf { it.isValid }
+}
+
 internal fun resolveListenTogetherHeartbeatDelayMs(response: ListenTogetherPresenceResponse?): Long {
     val requestedInterval = response?.heartbeatIntervalMs
         ?.takeIf { it > 0L }
@@ -148,6 +200,44 @@ class PlayerViewModel @Inject constructor(
             flow { emit(resolveDurationMs(item, durationMs)) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val currentAlbumTarget: StateFlow<NowPlayingAlbumTarget?> = playback
+        .map { it.currentMediaItem }
+        .distinctUntilChanged { old, new ->
+            old?.mediaId == new?.mediaId &&
+                old?.localConfiguration?.uri == new?.localConfiguration?.uri &&
+                old?.mediaMetadata?.albumTitle?.toString() == new?.mediaMetadata?.albumTitle?.toString() &&
+                old?.mediaMetadata?.extras?.getLong("album_id") == new?.mediaMetadata?.extras?.getLong("album_id") &&
+                old?.mediaMetadata?.extras?.getLong("track_id") == new?.mediaMetadata?.extras?.getLong("track_id") &&
+                old?.mediaMetadata?.extras?.getString("rj_code") == new?.mediaMetadata?.extras?.getString("rj_code") &&
+                old?.mediaMetadata?.extras?.getString(EXTRA_ALBUM_WORK_ID) == new?.mediaMetadata?.extras?.getString(EXTRA_ALBUM_WORK_ID)
+        }
+        .flatMapLatest { item ->
+            flow {
+                val immediate = extractNowPlayingAlbumTarget(item)
+                emit(immediate)
+                if (item != null && (immediate == null || immediate.albumId <= 0L)) {
+                    val extras = item.mediaMetadata.extras
+                    val trackId = extras?.getLong("track_id") ?: 0L
+                    val mediaId = item.mediaId.trim()
+                    val dbTrack = withContext(Dispatchers.IO) {
+                        runCatching {
+                            when {
+                                trackId > 0L -> trackDao.getTrackByIdOnce(trackId)
+                                mediaId.isNotBlank() -> trackDao.getTrackByPathOnce(mediaId)
+                                else -> null
+                            }
+                        }.getOrNull()
+                    }
+                    val resolvedAlbumId = dbTrack?.albumId ?: 0L
+                    if (resolvedAlbumId > 0L) {
+                        emit(extractNowPlayingAlbumTarget(item, fallbackAlbumId = resolvedAlbumId))
+                    }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val queue: StateFlow<List<MediaItem>> = playerConnection.queue
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

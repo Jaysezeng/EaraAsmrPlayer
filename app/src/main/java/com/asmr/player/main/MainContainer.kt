@@ -158,6 +158,7 @@ import com.asmr.player.ui.common.EaraMainTopBarHeight
 import com.asmr.player.ui.common.EaraTopBarIconButton
 import com.asmr.player.ui.common.resolveMainPageBackgroundColor
 import com.asmr.player.data.remote.auth.DlsiteAuthStore
+import com.asmr.player.util.AlbumWorkNo
 import com.asmr.player.ui.nav.AlbumCoverHintStore
 import com.asmr.player.ui.nav.AppDrawerMenuButtonTag
 import com.asmr.player.ui.nav.AppNavigationDrawerSheet
@@ -3331,6 +3332,38 @@ fun MainContainer(
                     onShowSleepTimer = onShowSleepTimer,
                     onOpenPlaylistPicker = { item ->
                         nowPlayingPlaylistPickerRequest = PlaylistPickerRequest(items = listOf(item))
+                    },
+                    onOpenAlbumDetail = { target ->
+                        val currentEntry = navController.currentBackStackEntry
+                        val currentRoutePattern = currentEntry?.destination?.route
+                        val alreadyViewingSameLocalAlbum = target.albumId > 0L &&
+                            currentRoutePattern == Routes.AlbumDetailByIdPattern &&
+                            currentEntry.arguments?.getLong("albumId") == target.albumId
+                        val alreadyViewingSameRjAlbum = target.albumId <= 0L &&
+                            target.rjCode.isNotBlank() &&
+                            currentRoutePattern == Routes.AlbumDetailByRjPattern &&
+                            currentEntry.arguments?.getString("rj").equals(target.rjCode, ignoreCase = true)
+
+                        closeNowPlaying()
+                        if (!alreadyViewingSameLocalAlbum && !alreadyViewingSameRjAlbum) {
+                            AlbumCoverHintStore.record(
+                                albumId = target.albumId.takeIf { it > 0L },
+                                rjCode = target.rjCode,
+                                title = target.title.takeIf { it.isNotBlank() },
+                                circle = null,
+                                coverUrl = target.artworkUri.takeIf { it.isNotBlank() }
+                            )
+                            if (target.albumId > 0L) {
+                                navigator.openAlbumDetailByIdStacked(target.albumId)
+                            } else if (target.rjCode.isNotBlank()) {
+                                val source = if (AlbumWorkNo.isJapaneseAsmrOnlyWork(target.rjCode)) {
+                                    AlbumResourceSource.JapaneseAsmr.name
+                                } else {
+                                    null
+                                }
+                                navigator.openAlbumDetailByRjStacked(target.rjCode, resourceSource = source)
+                            }
+                        }
                     },
                     viewModel = playerViewModel,
                     playerBackgroundMode = playerBackgroundMode,

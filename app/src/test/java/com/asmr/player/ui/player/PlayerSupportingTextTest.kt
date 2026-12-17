@@ -1,5 +1,6 @@
 package com.asmr.player.ui.player
 
+import android.os.Bundle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.asmr.player.data.lyrics.EXTRA_ALBUM_WORK_ID
 import com.asmr.player.data.settings.LyricsPageSettings
 import com.asmr.player.data.settings.PlayerBackgroundMode
 import com.asmr.player.ui.createEaraComposeRule
@@ -27,6 +31,8 @@ import com.asmr.player.ui.theme.LocalAsmrColorScheme
 import com.asmr.player.ui.theme.ThemeMode
 import com.asmr.player.util.SubtitleEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -251,6 +257,99 @@ class PlayerSupportingTextTest {
         compose.runOnIdle {
             assertEquals("未知时长时不应触发进度跳转", 0, seekCalls)
         }
+    }
+
+    @Test
+    fun extractNowPlayingAlbumTarget_resolvesLocalOnlineJapaneseAsmrAndFallback() {
+        val localItem = MediaItem.Builder()
+            .setMediaId("/storage/RJ01234567/01.mp3")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Track 01")
+                    .setAlbumTitle("本地作品")
+                    .setExtras(Bundle().apply {
+                        putLong("album_id", 42L)
+                        putString("rj_code", "rj01234567")
+                    })
+                    .build()
+            )
+            .build()
+        val localTarget = extractNowPlayingAlbumTarget(localItem)
+        assertNotNull(localTarget)
+        assertEquals(42L, localTarget?.albumId)
+        assertEquals("RJ01234567", localTarget?.rjCode)
+        assertEquals("本地作品", localTarget?.title)
+
+        val onlineJapaneseAsmrItem = MediaItem.Builder()
+            .setMediaId("https://example.com/audio/01.mp3")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Track 01")
+                    .setExtras(Bundle().apply {
+                        putString(EXTRA_ALBUM_WORK_ID, "un987654")
+                    })
+                    .build()
+            )
+            .build()
+        val jpTarget = extractNowPlayingAlbumTarget(onlineJapaneseAsmrItem)
+        assertEquals(0L, jpTarget?.albumId)
+        assertEquals("UN987654", jpTarget?.rjCode)
+
+        val titleOnlyItem = MediaItem.Builder()
+            .setMediaId("https://cdn.example.com/stream.mp3")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setAlbumTitle("[RJ654321] 测试作品")
+                    .build()
+            )
+            .build()
+        assertEquals("RJ654321", extractNowPlayingAlbumTarget(titleOnlyItem)?.rjCode)
+
+        val plainUnknownItem = MediaItem.Builder()
+            .setMediaId("https://cdn.example.com/random.mp3")
+            .setMediaMetadata(MediaMetadata.Builder().setTitle("无番号音频").build())
+            .build()
+        assertNull(extractNowPlayingAlbumTarget(plainUnknownItem))
+        assertEquals(77L, extractNowPlayingAlbumTarget(plainUnknownItem, fallbackAlbumId = 77L)?.albumId)
+    }
+
+    @Test
+    fun playerSurfaceHeader_showsAlbumDetailEntryInPlayerAndLyricsModes() {
+        val showTitle = mutableStateOf(false)
+        val hasTarget = mutableStateOf(true)
+        var openCount = 0
+
+        compose.setContent {
+            AsmrPlayerTheme {
+                PlayerSurfaceHeader(
+                    title = "测试曲目",
+                    isLandscape = false,
+                    onNavigateUp = {},
+                    onShowSleepTimer = {},
+                    onShowQueue = {},
+                    onOpenAlbumDetail = if (hasTarget.value) {
+                        { openCount++ }
+                    } else {
+                        null
+                    },
+                    navigationEnabled = true,
+                    showTitle = showTitle.value
+                )
+            }
+        }
+
+        // Player mode shows explicit "作品详情" pill button
+        compose.onNodeWithText("作品详情").assertIsDisplayed().performClick()
+        assertEquals(1, openCount)
+
+        // Lyrics mode keeps compact icon button with same testTag
+        compose.runOnIdle { showTitle.value = true }
+        compose.onNodeWithTag(NowPlayingOpenAlbumDetailTag).assertIsDisplayed().performClick()
+        assertEquals(2, openCount)
+
+        // Hidden when no album target exists
+        compose.runOnIdle { hasTarget.value = false }
+        compose.onNodeWithTag(NowPlayingOpenAlbumDetailTag).assertDoesNotExist()
     }
 
     private fun assertTextColor(text: String, expected: Color) {
