@@ -6,6 +6,7 @@ import com.asmr.player.R
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
@@ -14,64 +15,87 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ImageNotSupported
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -84,16 +108,111 @@ import com.asmr.player.util.MessageManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal const val IMAGE_PREVIEW_DIALOG_TAG = "image_preview_dialog"
 internal const val IMAGE_PREVIEW_CLOSE_TAG = "image_preview_close"
 internal const val IMAGE_PREVIEW_PAGER_TAG = "image_preview_pager"
+internal const val IMAGE_PREVIEW_VERTICAL_LIST_TAG = "image_preview_vertical_list"
 internal const val IMAGE_PREVIEW_COUNT_TAG = "image_preview_count"
 internal const val IMAGE_PREVIEW_PREV_TAG = "image_preview_prev"
 internal const val IMAGE_PREVIEW_NEXT_TAG = "image_preview_next"
 internal const val IMAGE_PREVIEW_OPEN_EXTERNAL_TAG = "image_preview_open_external"
 internal const val IMAGE_PREVIEW_SAVE_TO_GALLERY_TAG = "image_preview_save_to_gallery"
+internal const val IMAGE_PREVIEW_READING_MODE_TAG = "image_preview_reading_mode"
+internal const val IMAGE_PREVIEW_SLIDER_TAG = "image_preview_slider"
 internal val ImagePreviewOverlayColor = Color(0xFF202124)
+
+private const val IMAGE_PREVIEW_PREFS_NAME = "eara_image_preview_prefs"
+private const val IMAGE_PREVIEW_PREF_READING_MODE = "reading_mode"
+
+internal enum class ImagePreviewReadingMode(val label: String) {
+    HorizontalLtr("左右翻页"),
+    HorizontalRtl("日漫右翻"),
+    VerticalScroll("上下滚动");
+
+    fun next(): ImagePreviewReadingMode = when (this) {
+        HorizontalLtr -> HorizontalRtl
+        HorizontalRtl -> VerticalScroll
+        VerticalScroll -> HorizontalLtr
+    }
+
+    val isHorizontal: Boolean
+        get() = this == HorizontalLtr || this == HorizontalRtl
+}
+
+internal enum class ImagePreviewTapAction {
+    PreviousPage,
+    NextPage,
+    ToggleHud
+}
+
+internal fun resolveImagePreviewTapAction(
+    tapXFraction: Float,
+    readingMode: ImagePreviewReadingMode,
+    canNavigate: Boolean
+): ImagePreviewTapAction {
+    if (!canNavigate || readingMode == ImagePreviewReadingMode.VerticalScroll) {
+        return ImagePreviewTapAction.ToggleHud
+    }
+    val x = tapXFraction.coerceIn(0f, 1f)
+    return when {
+        x < 0.26f -> if (readingMode == ImagePreviewReadingMode.HorizontalRtl) {
+            ImagePreviewTapAction.NextPage
+        } else {
+            ImagePreviewTapAction.PreviousPage
+        }
+        x > 0.74f -> if (readingMode == ImagePreviewReadingMode.HorizontalRtl) {
+            ImagePreviewTapAction.PreviousPage
+        } else {
+            ImagePreviewTapAction.NextPage
+        }
+        else -> ImagePreviewTapAction.ToggleHud
+    }
+}
+
+internal fun clampImagePreviewOffset(
+    offset: Offset,
+    scale: Float,
+    containerWidth: Float,
+    containerHeight: Float
+): Offset {
+    if (scale <= 1.01f) return Offset.Zero
+    val maxX = ((containerWidth * (scale - 1f)) / 2f).coerceAtLeast(0f)
+    val maxY = ((containerHeight * (scale - 1f)) / 2f).coerceAtLeast(0f)
+    return Offset(
+        x = offset.x.coerceIn(-maxX, maxX),
+        y = offset.y.coerceIn(-maxY, maxY)
+    )
+}
+
+private fun loadSavedReadingMode(context: Context): ImagePreviewReadingMode {
+    val savedName = runCatching {
+        context.getSharedPreferences(IMAGE_PREVIEW_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(IMAGE_PREVIEW_PREF_READING_MODE, null)
+    }.getOrNull()
+    return ImagePreviewReadingMode.entries.firstOrNull { it.name == savedName }
+        ?: ImagePreviewReadingMode.HorizontalLtr
+}
+
+private fun persistReadingMode(context: Context, mode: ImagePreviewReadingMode) {
+    runCatching {
+        context.getSharedPreferences(IMAGE_PREVIEW_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(IMAGE_PREVIEW_PREF_READING_MODE, mode.name)
+            .apply()
+    }
+}
+
+internal fun resetSavedImagePreviewReadingMode(context: Context) {
+    runCatching {
+        context.getSharedPreferences(IMAGE_PREVIEW_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(IMAGE_PREVIEW_PREF_READING_MODE)
+            .apply()
+    }
+}
 
 internal data class ImagePreviewLayoutSpec(
     val imageViewportPaddingDp: Int = 6,
@@ -123,6 +242,7 @@ internal data class ImagePreviewItem(
     val title: String,
     val imageModel: Any? = null,
     val openPathOrUrl: String,
+    val aspectRatio: Float? = null,
     val prepareImage: (suspend () -> ImagePreviewPreparedItem?)? = null
 )
 
@@ -151,13 +271,11 @@ internal fun ImagePreviewDialog(
     request: ImagePreviewRequest,
     messageManager: MessageManager,
     onDismiss: () -> Unit,
-    pageContent: @Composable ((
+    pageContent: (@Composable (
         item: ImagePreviewItem,
         state: ImagePreviewTransformState,
         onStateChange: (ImagePreviewTransformState) -> Unit
-    ) -> Unit) = { item, state, onStateChange ->
-        ImagePreviewPage(item = item, state = state, onStateChange = onStateChange)
-    }
+    ) -> Unit)? = null
 ) {
     val normalizedRequest = remember(request) { request.normalized() } ?: return
     val items = normalizedRequest.items
@@ -170,24 +288,98 @@ internal fun ImagePreviewDialog(
         disabledContainerColor = Color.White.copy(alpha = 0.05f),
         disabledContentColor = Color.White.copy(alpha = 0.38f)
     )
+    val canNavigate = items.size > 1
+    var readingMode by remember(context, canNavigate) {
+        mutableStateOf(
+            if (canNavigate) loadSavedReadingMode(context) else ImagePreviewReadingMode.HorizontalLtr
+        )
+    }
+    var hudVisible by remember(normalizedRequest) { mutableStateOf(true) }
+
     val pagerState = rememberPagerState(
         initialPage = normalizedRequest.initialIndex,
         pageCount = { items.size }
     )
+    val verticalListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = normalizedRequest.initialIndex
+    )
+    val verticalCurrentIndex by remember(verticalListState, items.size) {
+        derivedStateOf {
+            val layoutInfo = verticalListState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) {
+                verticalListState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
+            } else {
+                val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
+                visible.minByOrNull { itemInfo ->
+                    abs((itemInfo.offset + itemInfo.size / 2) - viewportCenter)
+                }?.index?.coerceIn(0, items.lastIndex)
+                    ?: verticalListState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
+            }
+        }
+    }
+    val activePageIndex = if (readingMode == ImagePreviewReadingMode.VerticalScroll) {
+        verticalCurrentIndex
+    } else {
+        pagerState.currentPage.coerceIn(0, items.lastIndex)
+    }
+
+    var sliderDragging by remember { mutableStateOf(false) }
+    var sliderDragPage by remember { mutableIntStateOf(normalizedRequest.initialIndex) }
+    val displayPageIndex = if (sliderDragging) sliderDragPage else activePageIndex
+
     val pageTransforms = remember(items) { mutableStateMapOf<String, ImagePreviewTransformState>() }
     val resolvedItems = remember(items) { mutableStateMapOf<String, ImagePreviewPreparedItem>() }
+    var verticalScale by remember(items) { mutableFloatStateOf(1f) }
+    var verticalOffsetX by remember(items) { mutableFloatStateOf(0f) }
     var openingExternalImageKey by remember { mutableStateOf<String?>(null) }
     var savingImageKey by remember { mutableStateOf<String?>(null) }
     var savedImageKey by remember { mutableStateOf<String?>(null) }
     var pendingSavePermissionRequest by remember { mutableStateOf<PreviewImageSaveRequest?>(null) }
-    val currentItem = items.getOrElse(pagerState.currentPage) { items.first() }
+    val currentItem = items.getOrElse(activePageIndex) { items.first() }
     val currentPreparedItem = resolvedItems[currentItem.key]
     val currentTransform = pageTransforms.getOrPut(currentItem.key) { ImagePreviewTransformState() }
-    val canNavigate = items.size > 1
     val allowPaging = currentTransform.isAtRest
     val isCurrentImagePreparing = currentPreparedItem == null &&
         currentItem.imageModel == null &&
         currentItem.prepareImage != null
+
+    fun jumpToPage(targetIndex: Int, animate: Boolean) {
+        val clamped = targetIndex.coerceIn(0, items.lastIndex)
+        pageTransforms[currentItem.key] = ImagePreviewTransformState()
+        scope.launch {
+            if (readingMode == ImagePreviewReadingMode.VerticalScroll) {
+                if (animate) {
+                    verticalListState.animateScrollToItem(clamped)
+                } else {
+                    verticalListState.scrollToItem(clamped)
+                }
+            } else {
+                if (animate) {
+                    pagerState.animateScrollToPage(clamped)
+                } else {
+                    pagerState.scrollToPage(clamped)
+                }
+            }
+        }
+    }
+
+    fun switchReadingMode() {
+        val preservedIndex = activePageIndex
+        val nextMode = readingMode.next()
+        readingMode = nextMode
+        persistReadingMode(context, nextMode)
+        verticalScale = 1f
+        verticalOffsetX = 0f
+        pageTransforms.clear()
+        scope.launch {
+            if (nextMode == ImagePreviewReadingMode.VerticalScroll) {
+                verticalListState.scrollToItem(preservedIndex)
+            } else {
+                pagerState.scrollToPage(preservedIndex)
+            }
+        }
+    }
 
     fun currentImageRequest(): PreviewImageSaveRequest {
         val prepared = resolvedItems[currentItem.key]
@@ -326,66 +518,103 @@ internal fun ImagePreviewDialog(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = layoutSpec.toolbarVerticalPaddingDp.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                AnimatedVisibility(
+                    visible = hudVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
-                    Text(
-                        text = currentItem.title.ifBlank { currentItem.openPathOrUrl.substringAfterLast('/').substringAfterLast('\\') },
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    IconButton(
-                        onClick = ::openCurrentWithOtherApp,
-                        enabled = openingExternalImageKey == null &&
-                            savingImageKey == null &&
-                            !isCurrentImagePreparing,
-                        colors = actionColors,
-                        modifier = Modifier.testTag(IMAGE_PREVIEW_OPEN_EXTERNAL_TAG)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = layoutSpec.toolbarVerticalPaddingDp.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (openingExternalImageKey != null) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = appString(R.string.ui_open_with_another_app))
+                        Text(
+                            text = currentItem.title.ifBlank { currentItem.openPathOrUrl.substringAfterLast('/').substringAfterLast('\\') },
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (canNavigate) {
+                            Surface(
+                                onClick = ::switchReadingMode,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier.testTag(IMAGE_PREVIEW_READING_MODE_TAG)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (readingMode == ImagePreviewReadingMode.VerticalScroll) {
+                                            Icons.Rounded.SwapVert
+                                        } else {
+                                            Icons.Rounded.SwapHoriz
+                                        },
+                                        contentDescription = readingMode.label,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = readingMode.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                    }
-                    IconButton(
-                        onClick = ::saveCurrentToGallery,
-                        enabled = savingImageKey == null &&
-                            openingExternalImageKey == null &&
-                            savedImageKey != currentItem.key &&
-                            !isCurrentImagePreparing,
-                        colors = actionColors,
-                        modifier = Modifier.testTag(IMAGE_PREVIEW_SAVE_TO_GALLERY_TAG)
-                    ) {
-                        if (savingImageKey != null) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = Color.White,
-                                strokeWidth = 2.dp
-                            )
-                        } else if (savedImageKey == currentItem.key) {
-                            Icon(Icons.Rounded.Check, contentDescription = appString(R.string.ui_saved_to_album))
-                        } else {
-                            Icon(Icons.Rounded.SaveAlt, contentDescription = appString(R.string.ui_save_to_album))
+                        IconButton(
+                            onClick = ::openCurrentWithOtherApp,
+                            enabled = openingExternalImageKey == null &&
+                                savingImageKey == null &&
+                                !isCurrentImagePreparing,
+                            colors = actionColors,
+                            modifier = Modifier.testTag(IMAGE_PREVIEW_OPEN_EXTERNAL_TAG)
+                        ) {
+                            if (openingExternalImageKey != null) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = appString(R.string.ui_open_with_another_app))
+                            }
                         }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        colors = actionColors,
-                        modifier = Modifier.testTag(IMAGE_PREVIEW_CLOSE_TAG)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = appString(R.string.ui_close))
+                        IconButton(
+                            onClick = ::saveCurrentToGallery,
+                            enabled = savingImageKey == null &&
+                                openingExternalImageKey == null &&
+                                savedImageKey != currentItem.key &&
+                                !isCurrentImagePreparing,
+                            colors = actionColors,
+                            modifier = Modifier.testTag(IMAGE_PREVIEW_SAVE_TO_GALLERY_TAG)
+                        ) {
+                            if (savingImageKey != null) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else if (savedImageKey == currentItem.key) {
+                                Icon(Icons.Rounded.Check, contentDescription = appString(R.string.ui_saved_to_album))
+                            } else {
+                                Icon(Icons.Rounded.SaveAlt, contentDescription = appString(R.string.ui_save_to_album))
+                            }
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            colors = actionColors,
+                            modifier = Modifier.testTag(IMAGE_PREVIEW_CLOSE_TAG)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = appString(R.string.ui_close))
+                        }
                     }
                 }
 
@@ -396,74 +625,257 @@ internal fun ImagePreviewDialog(
                         .clipToBounds(),
                     contentAlignment = Alignment.Center
                 ) {
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds()
-                            .testTag(IMAGE_PREVIEW_PAGER_TAG),
-                        beyondViewportPageCount = 0,
-                        userScrollEnabled = canNavigate && allowPaging,
-                        key = { index -> items[index].key }
-                    ) { page ->
-                        val item = items[page]
-                        val transformState = pageTransforms.getOrPut(item.key) { ImagePreviewTransformState() }
-                        ImagePreviewPageHost(
-                            item = item,
-                            cachedPrepared = resolvedItems[item.key],
-                            onPrepared = { prepared -> resolvedItems[item.key] = prepared },
-                            state = transformState,
-                            onStateChange = { pageTransforms[item.key] = it },
-                            pageContent = pageContent
-                        )
+                    if (readingMode == ImagePreviewReadingMode.VerticalScroll) {
+                        var verticalViewportSize by remember { mutableStateOf(IntSize.Zero) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onSizeChanged { verticalViewportSize = it }
+                                .pointerInput(items) {
+                                    detectTapGestures(
+                                        onTap = { hudVisible = !hudVisible },
+                                        onDoubleTap = { tapOffset ->
+                                            if (verticalScale > 1.01f) {
+                                                verticalScale = 1f
+                                                verticalOffsetX = 0f
+                                            } else {
+                                                val targetScale = 2.2f
+                                                val width = verticalViewportSize.width.toFloat().coerceAtLeast(1f)
+                                                val centerX = width / 2f
+                                                val desiredOffsetX = (centerX - tapOffset.x) * (targetScale - 1f)
+                                                val maxX = (width * (targetScale - 1f)) / 2f
+                                                verticalScale = targetScale
+                                                verticalOffsetX = desiredOffsetX.coerceIn(-maxX, maxX)
+                                            }
+                                        }
+                                    )
+                                }
+                                .pointerInput(items) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount == 0) break
+                                            val width = verticalViewportSize.width.toFloat().coerceAtLeast(1f)
+                                            if (pressedCount >= 2) {
+                                                val zoom = event.calculateZoom()
+                                                val pan = event.calculatePan()
+                                                val nextScale = (verticalScale * zoom).coerceIn(1f, 4f)
+                                                val maxX = ((width * (nextScale - 1f)) / 2f).coerceAtLeast(0f)
+                                                verticalScale = nextScale
+                                                verticalOffsetX = if (nextScale > 1.01f) {
+                                                    (verticalOffsetX + pan.x).coerceIn(-maxX, maxX)
+                                                } else {
+                                                    0f
+                                                }
+                                                event.changes.forEach { change ->
+                                                    if (change.positionChanged()) change.consume()
+                                                }
+                                            } else if (verticalScale > 1.01f) {
+                                                val pan = event.calculatePan()
+                                                if (abs(pan.x) > abs(pan.y) * 1.1f) {
+                                                    val maxX = ((width * (verticalScale - 1f)) / 2f).coerceAtLeast(0f)
+                                                    val nextX = (verticalOffsetX + pan.x).coerceIn(-maxX, maxX)
+                                                    if (abs(nextX - verticalOffsetX) > 0.5f) {
+                                                        verticalOffsetX = nextX
+                                                        event.changes.forEach { change ->
+                                                            if (change.positionChanged()) change.consume()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                        ) {
+                            LazyColumn(
+                                state = verticalListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = verticalScale,
+                                        scaleY = verticalScale,
+                                        translationX = verticalOffsetX
+                                    )
+                                    .testTag(IMAGE_PREVIEW_VERTICAL_LIST_TAG),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                itemsIndexed(
+                                    items = items,
+                                    key = { _, item -> item.key }
+                                ) { _, item ->
+                                    val transformState = pageTransforms.getOrPut(item.key) { ImagePreviewTransformState() }
+                                    ImagePreviewPageHost(
+                                        item = item,
+                                        cachedPrepared = resolvedItems[item.key],
+                                        onPrepared = { prepared -> resolvedItems[item.key] = prepared },
+                                        state = transformState,
+                                        onStateChange = { pageTransforms[item.key] = it },
+                                        pageContent = { resolvedItem, state, onStateChange ->
+                                            if (pageContent != null) {
+                                                Box(modifier = Modifier.fillMaxWidth().height(360.dp)) {
+                                                    pageContent(resolvedItem, state, onStateChange)
+                                                }
+                                            } else {
+                                                VerticalComicImagePage(item = resolvedItem)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val isRtlReading = readingMode == ImagePreviewReadingMode.HorizontalRtl
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                .testTag(IMAGE_PREVIEW_PAGER_TAG),
+                            reverseLayout = isRtlReading,
+                            beyondViewportPageCount = 0,
+                            userScrollEnabled = canNavigate && allowPaging,
+                            key = { index -> items[index].key }
+                        ) { page ->
+                            val item = items[page]
+                            val transformState = pageTransforms.getOrPut(item.key) { ImagePreviewTransformState() }
+                            ImagePreviewPageHost(
+                                item = item,
+                                cachedPrepared = resolvedItems[item.key],
+                                onPrepared = { prepared -> resolvedItems[item.key] = prepared },
+                                state = transformState,
+                                onStateChange = { pageTransforms[item.key] = it },
+                                pageContent = { resolvedItem, state, onStateChange ->
+                                    if (pageContent != null) {
+                                        pageContent(resolvedItem, state, onStateChange)
+                                    } else {
+                                        ImagePreviewPage(
+                                            item = resolvedItem,
+                                            state = state,
+                                            onStateChange = onStateChange,
+                                            readingMode = readingMode,
+                                            canNavigate = canNavigate,
+                                            onNavigatePrevious = {
+                                                if (pagerState.currentPage > 0) {
+                                                    jumpToPage(pagerState.currentPage - 1, animate = true)
+                                                }
+                                            },
+                                            onNavigateNext = {
+                                                if (pagerState.currentPage < items.lastIndex) {
+                                                    jumpToPage(pagerState.currentPage + 1, animate = true)
+                                                }
+                                            },
+                                            onToggleHud = { hudVisible = !hudVisible }
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                        if (canNavigate && allowPaging && hudVisible) {
+                            val leftGoesNext = isRtlReading
+                            PreviewNavButton(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(start = 12.dp)
+                                    .testTag(if (leftGoesNext) IMAGE_PREVIEW_NEXT_TAG else IMAGE_PREVIEW_PREV_TAG),
+                                onClick = {
+                                    if (leftGoesNext) {
+                                        if (pagerState.currentPage < items.lastIndex) {
+                                            jumpToPage(pagerState.currentPage + 1, animate = true)
+                                        }
+                                    } else {
+                                        if (pagerState.currentPage > 0) {
+                                            jumpToPage(pagerState.currentPage - 1, animate = true)
+                                        }
+                                    }
+                                },
+                                icon = Icons.Rounded.ChevronLeft,
+                                enabled = if (leftGoesNext) pagerState.currentPage < items.lastIndex else pagerState.currentPage > 0
+                            )
+                            PreviewNavButton(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 12.dp)
+                                    .testTag(if (leftGoesNext) IMAGE_PREVIEW_PREV_TAG else IMAGE_PREVIEW_NEXT_TAG),
+                                onClick = {
+                                    if (leftGoesNext) {
+                                        if (pagerState.currentPage > 0) {
+                                            jumpToPage(pagerState.currentPage - 1, animate = true)
+                                        }
+                                    } else {
+                                        if (pagerState.currentPage < items.lastIndex) {
+                                            jumpToPage(pagerState.currentPage + 1, animate = true)
+                                        }
+                                    }
+                                },
+                                icon = Icons.Rounded.ChevronRight,
+                                enabled = if (leftGoesNext) pagerState.currentPage > 0 else pagerState.currentPage < items.lastIndex
+                            )
+                        }
                     }
 
-                    if (canNavigate && allowPaging) {
-                        PreviewNavButton(
+                    if (canNavigate && !hudVisible) {
+                        Surface(
                             modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 12.dp)
-                                .testTag(IMAGE_PREVIEW_PREV_TAG),
-                            onClick = {
-                                if (pagerState.currentPage > 0) {
-                                    pageTransforms[currentItem.key] = ImagePreviewTransformState()
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                    }
-                                }
-                            },
-                            icon = Icons.Rounded.ChevronLeft,
-                            enabled = pagerState.currentPage > 0
-                        )
-                        PreviewNavButton(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 12.dp)
-                                .testTag(IMAGE_PREVIEW_NEXT_TAG),
-                            onClick = {
-                                if (pagerState.currentPage < items.lastIndex) {
-                                    pageTransforms[currentItem.key] = ImagePreviewTransformState()
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                                    }
-                                }
-                            },
-                            icon = Icons.Rounded.ChevronRight,
-                            enabled = pagerState.currentPage < items.lastIndex
-                        )
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.52f)
+                        ) {
+                            Text(
+                                text = "${displayPageIndex + 1} / ${items.size}",
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag(IMAGE_PREVIEW_COUNT_TAG),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.86f)
+                            )
+                        }
                     }
                 }
 
-                if (canNavigate) {
-                    Text(
-                        text = "${pagerState.currentPage + 1} / ${items.size}",
+                AnimatedVisibility(
+                    visible = canNavigate && hudVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = layoutSpec.footerVerticalPaddingDp.dp)
-                            .testTag(IMAGE_PREVIEW_COUNT_TAG),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
+                            .padding(horizontal = 16.dp, vertical = layoutSpec.footerVerticalPaddingDp.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "${displayPageIndex + 1} / ${items.size}",
+                            modifier = Modifier.testTag(IMAGE_PREVIEW_COUNT_TAG),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.86f)
+                        )
+                        Slider(
+                            value = displayPageIndex.toFloat(),
+                            onValueChange = { rawValue ->
+                                sliderDragging = true
+                                sliderDragPage = rawValue.roundToInt().coerceIn(0, items.lastIndex)
+                            },
+                            onValueChangeFinished = {
+                                val target = sliderDragPage.coerceIn(0, items.lastIndex)
+                                sliderDragging = false
+                                jumpToPage(target, animate = false)
+                            },
+                            valueRange = 0f..items.lastIndex.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color.White,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(IMAGE_PREVIEW_SLIDER_TAG)
+                        )
+                    }
                 }
             }
         }
@@ -475,7 +887,7 @@ internal data class ImagePreviewTransformState(
     val offset: Offset = Offset.Zero
 ) {
     val isAtRest: Boolean
-        get() = scale <= 1.01f && kotlin.math.abs(offset.x) < 0.5f && kotlin.math.abs(offset.y) < 0.5f
+        get() = scale <= 1.01f && abs(offset.x) < 0.5f && abs(offset.y) < 0.5f
 }
 
 @Composable
@@ -519,16 +931,80 @@ private fun ImagePreviewPageHost(
     pageContent(displayItem, state, onStateChange)
 }
 
+@Composable
+private fun VerticalComicImagePage(
+    item: ImagePreviewItem
+) {
+    val pageModifier = if (item.aspectRatio != null && item.aspectRatio > 0f) {
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(item.aspectRatio.coerceIn(0.25f, 4f))
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 280.dp)
+    }
+
+    Box(
+        modifier = pageModifier,
+        contentAlignment = Alignment.Center
+    ) {
+        if (item.imageModel == null) {
+            AsmrImageLoadingPlaceholder(
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 0,
+                indicatorSize = 36.dp
+            )
+            return
+        }
+
+        AsmrAsyncImage(
+            model = item.imageModel,
+            contentDescription = null,
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth(),
+            placeholderCornerRadius = 0,
+            placeholder = { modifier ->
+                PreviewImageFallback(
+                    modifier = modifier.defaultMinSize(minHeight = 240.dp),
+                    title = item.title,
+                    failed = true
+                )
+            },
+            loading = { modifier ->
+                AsmrImageLoadingPlaceholder(
+                    modifier = modifier.fillMaxSize().defaultMinSize(minHeight = 280.dp),
+                    cornerRadius = 0,
+                    indicatorSize = 36.dp
+                )
+            }
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImagePreviewPage(
     item: ImagePreviewItem,
     state: ImagePreviewTransformState,
-    onStateChange: (ImagePreviewTransformState) -> Unit
+    onStateChange: (ImagePreviewTransformState) -> Unit,
+    readingMode: ImagePreviewReadingMode = ImagePreviewReadingMode.HorizontalLtr,
+    canNavigate: Boolean = false,
+    onNavigatePrevious: () -> Unit = {},
+    onNavigateNext: () -> Unit = {},
+    onToggleHud: () -> Unit = {}
 ) {
     var scale by rememberSaveable(item.key) { mutableFloatStateOf(1f) }
     var offsetX by rememberSaveable(item.key) { mutableFloatStateOf(0f) }
     var offsetY by rememberSaveable(item.key) { mutableFloatStateOf(0f) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val latestReadingMode by rememberUpdatedState(readingMode)
+    val latestCanNavigate by rememberUpdatedState(canNavigate)
+    val latestOnNavigatePrevious by rememberUpdatedState(onNavigatePrevious)
+    val latestOnNavigateNext by rememberUpdatedState(onNavigateNext)
+    val latestOnToggleHud by rememberUpdatedState(onToggleHud)
+    val latestOnStateChange by rememberUpdatedState(onStateChange)
 
     LaunchedEffect(item.key, state) {
         scale = state.scale
@@ -537,19 +1013,33 @@ private fun ImagePreviewPage(
     }
 
     fun publish(newScale: Float, newOffset: Offset) {
-        onStateChange(ImagePreviewTransformState(scale = newScale, offset = newOffset))
+        latestOnStateChange(ImagePreviewTransformState(scale = newScale, offset = newOffset))
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(DefaultImagePreviewLayoutSpec.imageViewportPaddingDp.dp)
-            .clipToBounds(),
+            .clipToBounds()
+            .onSizeChanged { containerSize = it },
         contentAlignment = Alignment.Center
     ) {
         if (item.imageModel == null) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.key) {
+                        detectTapGestures(
+                            onTap = { tapOffset ->
+                                val width = containerSize.width.toFloat().coerceAtLeast(1f)
+                                when (resolveImagePreviewTapAction(tapOffset.x / width, latestReadingMode, latestCanNavigate)) {
+                                    ImagePreviewTapAction.PreviousPage -> latestOnNavigatePrevious()
+                                    ImagePreviewTapAction.NextPage -> latestOnNavigateNext()
+                                    ImagePreviewTapAction.ToggleHud -> latestOnToggleHud()
+                                }
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 AsmrImageLoadingPlaceholder(
@@ -569,9 +1059,35 @@ private fun ImagePreviewPage(
                 .fillMaxSize()
                 .pointerInput(item.key) {
                     detectTapGestures(
-                        onDoubleTap = {
-                            val nextScale = if (scale > 1f) 1f else 2f
-                            val nextOffset = Offset.Zero
+                        onTap = { tapOffset ->
+                            if (scale > 1.01f) {
+                                latestOnToggleHud()
+                            } else {
+                                val width = containerSize.width.toFloat().coerceAtLeast(1f)
+                                when (resolveImagePreviewTapAction(tapOffset.x / width, latestReadingMode, latestCanNavigate)) {
+                                    ImagePreviewTapAction.PreviousPage -> latestOnNavigatePrevious()
+                                    ImagePreviewTapAction.NextPage -> latestOnNavigateNext()
+                                    ImagePreviewTapAction.ToggleHud -> latestOnToggleHud()
+                                }
+                            }
+                        },
+                        onDoubleTap = { tapOffset ->
+                            val width = containerSize.width.toFloat().coerceAtLeast(1f)
+                            val height = containerSize.height.toFloat().coerceAtLeast(1f)
+                            val nextScale = if (scale > 1.01f) 1f else 2.5f
+                            val nextOffset = if (nextScale > 1.01f) {
+                                clampImagePreviewOffset(
+                                    offset = Offset(
+                                        x = (width / 2f - tapOffset.x) * (nextScale - 1f),
+                                        y = (height / 2f - tapOffset.y) * (nextScale - 1f)
+                                    ),
+                                    scale = nextScale,
+                                    containerWidth = width,
+                                    containerHeight = height
+                                )
+                            } else {
+                                Offset.Zero
+                            }
                             scale = nextScale
                             offsetX = nextOffset.x
                             offsetY = nextOffset.y
@@ -580,17 +1096,52 @@ private fun ImagePreviewPage(
                     )
                 }
                 .pointerInput(item.key) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                        val nextOffset = if (nextScale > 1f) {
-                            Offset(offsetX + pan.x, offsetY + pan.y)
-                        } else {
-                            Offset.Zero
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount == 0) break
+                            val width = containerSize.width.toFloat().coerceAtLeast(1f)
+                            val height = containerSize.height.toFloat().coerceAtLeast(1f)
+
+                            if (pressedCount >= 2) {
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                val nextOffset = clampImagePreviewOffset(
+                                    offset = Offset(offsetX + pan.x, offsetY + pan.y),
+                                    scale = nextScale,
+                                    containerWidth = width,
+                                    containerHeight = height
+                                )
+                                scale = nextScale
+                                offsetX = nextOffset.x
+                                offsetY = nextOffset.y
+                                publish(nextScale, nextOffset)
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
+                            } else if (scale > 1.01f) {
+                                val pan = event.calculatePan()
+                                val nextOffset = clampImagePreviewOffset(
+                                    offset = Offset(offsetX + pan.x, offsetY + pan.y),
+                                    scale = scale,
+                                    containerWidth = width,
+                                    containerHeight = height
+                                )
+                                val atHorizontalEdge = abs(nextOffset.x - offsetX) < 0.5f &&
+                                    abs(pan.x) > abs(pan.y) * 1.25f
+                                if (!atHorizontalEdge) {
+                                    offsetX = nextOffset.x
+                                    offsetY = nextOffset.y
+                                    publish(scale, nextOffset)
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            }
                         }
-                        scale = nextScale
-                        offsetX = nextOffset.x
-                        offsetY = nextOffset.y
-                        publish(nextScale, nextOffset)
                     }
                 }
                 .graphicsLayer(

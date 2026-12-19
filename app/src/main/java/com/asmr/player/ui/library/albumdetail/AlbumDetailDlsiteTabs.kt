@@ -1824,10 +1824,18 @@ internal fun AlbumDlsitePlayBreadcrumbTab(
                                                         clickedPath = file.path,
                                                         toPreviewItem = { imageFile ->
                                                             val imageUrl = imageFile.url.takeIf { it.isNotBlank() } ?: return@buildDirectoryImagePreviewRequest null
+                                                            val aspectRatio = imageFile.dlsitePlayImageWidth
+                                                                ?.takeIf { it > 0 }
+                                                                ?.let { width ->
+                                                                    imageFile.dlsitePlayImageHeight
+                                                                        ?.takeIf { it > 0 }
+                                                                        ?.let { height -> width.toFloat() / height.toFloat() }
+                                                                }
                                                             ImagePreviewItem(
                                                                 key = imageFile.path,
                                                                 title = imageFile.title,
                                                                 openPathOrUrl = imageUrl,
+                                                                aspectRatio = aspectRatio,
                                                                 prepareImage = {
                                                                     val prepared = prepareImagePreview(
                                                                         imageUrl,

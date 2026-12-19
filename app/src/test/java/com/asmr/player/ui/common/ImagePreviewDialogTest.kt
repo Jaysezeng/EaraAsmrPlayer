@@ -12,13 +12,20 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
-import com.asmr.player.ui.createEaraComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.test.core.app.ApplicationProvider
+import com.asmr.player.ui.createEaraComposeRule
 import com.asmr.player.ui.theme.AsmrPlayerTheme
 import com.asmr.player.util.MessageManager
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +36,11 @@ class ImagePreviewDialogTest {
 
     @get:Rule
     val composeRule = createEaraComposeRule()
+
+    @Before
+    fun resetPrefs() {
+        resetSavedImagePreviewReadingMode(ApplicationProvider.getApplicationContext())
+    }
 
     @Test
     fun singleImage_hidesNavigationAndClosesFromTopRight() {
@@ -153,6 +165,105 @@ class ImagePreviewDialogTest {
         composeRule.waitUntil(timeoutMillis = 5_000) { prepareCount == 1 }
         composeRule.onNodeWithTag(IMAGE_PREVIEW_NEXT_TAG, useUnmergedTree = true).performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) { prepareCount == 2 }
+    }
+
+    @Test
+    fun tapZonesAndZoomClamp_behaveCorrectlyAcrossReadingModes() {
+        assertEquals(
+            ImagePreviewTapAction.PreviousPage,
+            resolveImagePreviewTapAction(0.1f, ImagePreviewReadingMode.HorizontalLtr, canNavigate = true)
+        )
+        assertEquals(
+            ImagePreviewTapAction.ToggleHud,
+            resolveImagePreviewTapAction(0.5f, ImagePreviewReadingMode.HorizontalLtr, canNavigate = true)
+        )
+        assertEquals(
+            ImagePreviewTapAction.NextPage,
+            resolveImagePreviewTapAction(0.9f, ImagePreviewReadingMode.HorizontalLtr, canNavigate = true)
+        )
+        assertEquals(
+            ImagePreviewTapAction.NextPage,
+            resolveImagePreviewTapAction(0.1f, ImagePreviewReadingMode.HorizontalRtl, canNavigate = true)
+        )
+        assertEquals(
+            ImagePreviewTapAction.PreviousPage,
+            resolveImagePreviewTapAction(0.9f, ImagePreviewReadingMode.HorizontalRtl, canNavigate = true)
+        )
+        assertEquals(
+            ImagePreviewTapAction.ToggleHud,
+            resolveImagePreviewTapAction(0.1f, ImagePreviewReadingMode.VerticalScroll, canNavigate = true)
+        )
+
+        assertEquals(Offset.Zero, clampImagePreviewOffset(Offset(100f, 100f), 1f, 400f, 800f))
+        val clamped = clampImagePreviewOffset(Offset(500f, -900f), 2f, 400f, 800f)
+        assertEquals(200f, clamped.x, 0.01f)
+        assertEquals(-400f, clamped.y, 0.01f)
+    }
+
+    @Test
+    fun horizontalSwipe_flipsPagesWithDefaultImagePreviewPage() {
+        composeRule.setContent {
+            AsmrPlayerTheme {
+                ImagePreviewDialog(
+                    request = ImagePreviewRequest(
+                        items = listOf(sampleItem("a"), sampleItem("b"), sampleItem("c")),
+                        initialIndex = 0
+                    ),
+                    messageManager = MessageManager(),
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("1 / 3").assertIsDisplayed()
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_PAGER_TAG, useUnmergedTree = true)
+            .performTouchInput { swipeLeft() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching { composeRule.onNodeWithText("2 / 3").assertIsDisplayed(); true }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_PAGER_TAG, useUnmergedTree = true)
+            .performTouchInput { swipeRight() }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching { composeRule.onNodeWithText("1 / 3").assertIsDisplayed(); true }.getOrDefault(false)
+        }
+    }
+
+    @Test
+    fun readingModeToggle_switchesBetweenLtrRtlAndVerticalScrollPreservingPage() {
+        composeRule.setContent {
+            AsmrPlayerTheme {
+                ImagePreviewDialog(
+                    request = ImagePreviewRequest(
+                        items = listOf(sampleItem("a"), sampleItem("b"), sampleItem("c")),
+                        initialIndex = 1
+                    ),
+                    messageManager = MessageManager(),
+                    onDismiss = {},
+                    pageContent = { _, _, _ ->
+                        Box(modifier = androidx.compose.ui.Modifier.fillMaxSize())
+                    }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("左右翻页").assertIsDisplayed()
+        composeRule.onNodeWithText("2 / 3").assertIsDisplayed()
+
+        // Switch to RTL manga mode
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_READING_MODE_TAG, useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText("日漫右翻").assertIsDisplayed()
+        composeRule.onNodeWithText("2 / 3").assertIsDisplayed()
+
+        // Switch to vertical continuous scroll mode
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_READING_MODE_TAG, useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText("上下滚动").assertIsDisplayed()
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_VERTICAL_LIST_TAG, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("2 / 3").assertIsDisplayed()
+
+        // Cycle back to LTR horizontal paging
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_READING_MODE_TAG, useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText("左右翻页").assertIsDisplayed()
+        composeRule.onNodeWithTag(IMAGE_PREVIEW_PAGER_TAG, useUnmergedTree = true).assertIsDisplayed()
     }
 
     private fun sampleItem(key: String): ImagePreviewItem {

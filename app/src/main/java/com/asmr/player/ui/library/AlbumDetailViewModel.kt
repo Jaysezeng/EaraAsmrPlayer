@@ -726,7 +726,9 @@ class AlbumDetailViewModel @Inject constructor(
             imageHeight.toString(),
             seed.toString()
         ).joinToString("|")
-        val previewFile = File(previewDir, "${previewKey.hashCode()}_descrambled.png")
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val useJpeg = ext == "jpg" || ext == "jpeg"
+        val previewFile = File(previewDir, "${previewKey.hashCode()}_descrambled.${if (useJpeg) "jpg" else "png"}")
         if (previewFile.exists() && previewFile.length() > 0L) return@withContext previewFile.absolutePath
 
         val requestBuilder = Request.Builder()
@@ -747,11 +749,25 @@ class AlbumDetailViewModel @Inject constructor(
         }.getOrNull() ?: return@withContext null
         val scrambled = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
         val descrambled = descrambleDlsitePlayBitmap(scrambled, seed, imageWidth, imageHeight)
-        FileOutputStream(previewFile).use { out ->
-            descrambled.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val tempFile = File(previewDir, ".${previewFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tempFile).use { out ->
+                val format = if (useJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                val quality = if (useJpeg) 92 else 100
+                if (!descrambled.compress(format, quality, out)) {
+                    return@withContext null
+                }
+            }
+            if (previewFile.exists()) previewFile.delete()
+            if (!tempFile.renameTo(previewFile)) {
+                tempFile.copyTo(previewFile, overwrite = true)
+                tempFile.delete()
+            }
+        } finally {
+            if (tempFile.exists()) tempFile.delete()
+            if (descrambled !== scrambled && !descrambled.isRecycled) descrambled.recycle()
+            if (!scrambled.isRecycled) scrambled.recycle()
         }
-        if (descrambled !== scrambled && !descrambled.isRecycled) descrambled.recycle()
-        if (!scrambled.isRecycled) scrambled.recycle()
         appCacheManager.onPreviewCacheChanged(previewFile)
         previewFile.absolutePath
     }
